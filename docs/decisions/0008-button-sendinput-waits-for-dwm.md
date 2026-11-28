@@ -15,7 +15,7 @@
 1. **A mouse button's press waits for DWM's hit test inside `SendInput`.**
    - A press hands the event to win32k, which asks the compositor (`dwm.exe`) which window is under the pointer, and `SendInput` returns only once DWM has answered.
    - Usually a DWM thread answers within a fraction of a millisecond.
-   - Sometimes the request goes to another DWM thread instead, which answers only after DWM's next composed frame, so the press waits up to one of DWM's frame periods. Every such press seen came while DWM was in its frame loop, waiting for the next vblank; most presses in that state still went the quick way.
+   - Sometimes the request goes to another DWM thread instead, which answers only after DWM's next composed frame, so the press waits up to one of DWM's frame periods. 468 of the 469 slow presses with the lid closed began while DWM was in its frame loop, waiting for the next vblank; most presses that began in that state still went the quick way.
    - Releases, moves, the wheel and keys did not wait this way, apart from two releases of about 30 ms with the lid closed.
 2. **With the lid closed, about a quarter of presses wait 8 to 16 ms.** This is 0007's ~16 ms spell (its batch b6, on the boot measured here).
    - Windows keeps the desktop at 1920×1080, but the panel's vblank is gone (`STATUS_GRAPHICS_PRESENT_OCCLUDED`). DWM then runs its frame loop the whole time, and each wait for the next vblank lasts about 16 ms.
@@ -25,9 +25,9 @@
    - The wait is DWM's, inside the press's own `SendInput`.
    - Sending from another thread does not shorten it (0007).
    - Holding a 1 ms system timer resolution does not shorten it either. Decision 5 in the brief keeps the resolution alone anyway.
-   - A run can wake a display Windows turned off for idleness (0007), but nothing the program can do lights a panel whose lid is closed.
-4. **The user-facing condition is a lit display.** With a laptop's lid closed and no other display, presses land up to about 16 ms late and clicks at 10 to 15 ms miss C02's bound. With the panel lit they held it in every run measured.
-   - A run already keeps the display from turning off on its own (decision 5). The guide (WN12) tells the user to keep the lid open or a monitor on.
+   - Nothing the program can do lights a panel whose lid is closed. The daemon keeps the display on while a run is active and stops a run when the display turns off (decisions 5 and 15 in the brief); a run does not start until it is back.
+4. **The user-facing condition is the lid open, with the built-in panel lit.** With a laptop's lid closed and no other display, presses land up to about 16 ms late and clicks at 10 to 15 ms miss C02's bound. With the panel lit they held it in every run measured.
+   - A run already keeps the display from turning off on its own (decision 5). The guide (WN12) tells the user to keep the lid open, which is what was measured, and says the cases below were not.
    - Two cases were not measured on this PC, which has no external monitor: the lid closed with an external monitor, and a monitor switched off at its own button. The guide says so rather than promising either.
 
 ## Results
