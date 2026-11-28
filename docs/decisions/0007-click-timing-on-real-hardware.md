@@ -1,6 +1,6 @@
 # 0007: What holds 10 ms clicks up on real Windows hardware
 
-- Status: accepted, 2026-11-27 (WN06c, #135). It corrects what the [M5 brief](../planning/features/m5-windows.md)'s WN06 entry concluded about decision 7's check, and hands the open question to WN14 (#138).
+- Status: accepted, 2026-11-27 (WN06c, #135). It corrects what the [M5 brief](../planning/features/m5-windows.md)'s WN06 entry concluded about decision 7's check, and hands the open question to WN14 (#138), which answered it for the ~16 ms spell in [0008](0008-button-sendinput-waits-for-dwm.md): the laptop's lid was closed. The 1 to 6 ms spells stay open.
 - Measured on: the owner's test PC, reached with `scripts/windows-pc/pc` ([windows-pc.md](../agents/windows-pc.md)).
   - **Windows:** Windows 11 Pro, build 10.0.26300.9974, in Swedish, Balanced power plan.
   - **Machine:** an Intel Core i9-10980HK laptop (8 cores, 16 threads), on AC. Intel UHD Graphics, with a 1920×1080 panel at 300 Hz and 125 %. After the second reboot Windows also listed a Microsoft Basic Display Adapter.
