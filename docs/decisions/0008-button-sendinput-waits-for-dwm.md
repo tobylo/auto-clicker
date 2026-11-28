@@ -25,7 +25,7 @@
    - The wait is DWM's, inside the press's own `SendInput`.
    - Sending from another thread does not shorten it (0007).
    - Holding a 1 ms system timer resolution does not shorten it either. Decision 5 in the brief keeps the resolution alone anyway.
-   - Nothing the program can do lights a display.
+   - A run can wake a display Windows turned off for idleness (0007), but nothing the program can do lights a panel whose lid is closed.
 4. **The user-facing condition is a lit display.** With a laptop's lid closed and no other display, presses land up to about 16 ms late and clicks at 10 to 15 ms miss C02's bound. With the panel lit they held it in every run measured.
    - A run already keeps the display from turning off on its own (decision 5). The guide (WN12) tells the user to keep the lid open or a monitor on.
    - Two cases were not measured on this PC, which has no external monitor: the lid closed with an external monitor, and a monitor switched off at its own button. The guide says so rather than promising either.
