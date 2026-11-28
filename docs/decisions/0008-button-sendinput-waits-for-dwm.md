@@ -1,6 +1,6 @@
 # 0008: A mouse button's SendInput waits for the compositor, and with the lid closed it waits a frame
 
-- Status: accepted, 2026-11-28 (WN14, #138). It answers the question [0007](0007-click-timing-on-real-hardware.md) handed on, what a slow button `SendInput` waits on and whether the program can avoid it, for the ~16 ms spell. The shorter spells of 0007's first batch stay open (see the end).
+- Status: accepted, 2026-11-28 (WN14, #138). It answers the question [0007](0007-click-timing-on-real-hardware.md) handed on, what a slow button `SendInput` waits on and whether the program can avoid it, for the ~16 ms spell. The shorter spells of 0007's first batch stay open, handed to WN15 (#146; see the end).
 - Measured on: the owner's test PC, reached with `scripts/windows-pc/pc` ([windows-pc.md](../agents/windows-pc.md)), on one boot (27 November 08:36, the boot of 0007's batch b6).
   - **Windows:** Windows 11 Pro, build 10.0.26300.9974, in Swedish, Balanced power plan.
   - **Machine:** an Intel Core i9-10980HK laptop on AC. Intel UHD Graphics (driver 26.20.100.7642) drives the built-in 1920×1080 panel (AUO328E) at 300 Hz and 125 %, which offers 300 and 60 Hz. The laptop's NVIDIA GPU (PCI 10DE:1E93) has no driver: Windows lists it as a Microsoft Basic Display Adapter that fails to start.
@@ -20,7 +20,7 @@
 2. **With the lid closed, about a quarter of presses wait 8 to 16 ms.** This is 0007's ~16 ms spell (its batch b6, on the boot measured here).
    - Windows keeps the desktop at 1920×1080, but the panel's vblank is gone (`STATUS_GRAPHICS_PRESENT_OCCLUDED`). DWM then runs its frame loop the whole time, and each wait for the next vblank lasts about 16 ms.
    - The frame pace alone is not the cause. With the panel lit at 60 Hz, DWM's frames are 16.7 ms apart too, yet only 4 of 2000 presses waited: DWM composed only when something changed and was idle at almost every press. The closed lid decides how many presses take the slow path; the frame pace decides how long they wait.
-   - With the lid open, 10 ms clicks held C02's bound in 18 of 18 runs, 9 at 300 Hz and 9 at 60 Hz.
+   - With the lid open, clicks held C02's bound in 18 of 18 runs: 6 at each of 10, 12 and 15 ms, 3 at 300 Hz and 3 at 60 Hz.
 3. **The program cannot avoid the wait, and the output path does not change.**
    - The wait is DWM's, inside the press's own `SendInput`.
    - Sending from another thread does not shorten it (0007).
@@ -72,4 +72,4 @@ Releases, relative moves, the wheel and F13 took under 1 ms in every state, apar
 
 0007's batch b6, the boot measured here, matches the lid-closed state: slow sends of 8 to 16 ms, and presses only (9,533 of its 9,538 slow sends).
 
-0007's earlier spells are not explained. In b1 (1 to 3.5 ms, a few up to 6.5 ms) 22 of the 184 slow sends were releases, and in b3 20 of 53, while releases here did not wait on DWM. The misses of 26 November are not explained either. Neither the System log nor 0007's notes record the lid's state then. Those spells were short enough that 0007's unchanged test passed in most runs, but by 0007's own rule, passing runs prove nothing about them; they are left to a follow-up.
+0007's earlier spells are not explained. In b1 (1 to 3.5 ms, a few up to 6.5 ms) 22 of the 184 slow sends were releases, and in b3 20 of 53, while releases here did not wait on DWM. The misses of 26 November are not explained either. Neither the System log nor 0007's notes record the lid's state then. Those spells were short enough that 0007's unchanged test passed in most runs, but by 0007's own rule, passing runs prove nothing about them; they are WN15's (#146).
