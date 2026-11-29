@@ -348,13 +348,13 @@ fn a_daemon_that_found_an_earlier_watchdog_says_so_from_its_first_word() {
 }
 
 #[test]
-fn an_unlock_or_a_reconnect_wakes_the_pass_and_nothing_else_does() {
+fn an_unlock_a_reconnect_or_a_session_read_wakes_the_pass_and_nothing_else_does() {
     let (mut notices, mut inbox, _released) = notices();
     let woken = Arc::new(AtomicBool::new(false));
     let wake = Arc::clone(&woken);
     notices.wake_pass_with(move || wake.store(true, Ordering::Release));
     let events = [
-        (WindowEvent::SessionRead(Ok(UNLOCKED)), false),
+        (WindowEvent::SessionRead(Ok(UNLOCKED)), true),
         (lock(), false),
         (unlock(), true),
         (disconnect(), false),

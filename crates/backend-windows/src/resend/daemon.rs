@@ -4,8 +4,8 @@
 //!
 //! While nothing is owed the thread sleeps on its wake and its stop, with
 //! no hooks. A run's release that may not have arrived moves its cell from
-//! held to owed and sets the wake ([`Wake`]), as does an unlock or a
-//! reconnect the message thread hears; the thread then runs WN06b's wait
+//! held to owed and sets the wake ([`Wake`]), as does an unlock, a
+//! reconnect or a session read the message thread hears; the thread then runs WN06b's wait
 //! ([`super::send_until_delivered`]) over the table, hooked, the wake among
 //! what it sleeps on, until nothing is owed, and sleeps again. A stop ends
 //! either wait at once.
@@ -167,7 +167,7 @@ impl Pass {
     }
 
     /// What wakes the pass: a run's release that may not have arrived, an
-    /// unlock, a reconnect.
+    /// unlock, a reconnect, a session read.
     pub fn wake(&self) -> Arc<Wake> {
         Arc::clone(&self.wake)
     }
