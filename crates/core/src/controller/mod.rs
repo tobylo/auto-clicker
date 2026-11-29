@@ -733,6 +733,7 @@ impl<P: Platform> Controller<P> {
             HotkeyEvent::Status(status) => self.hotkey_status_changed(status),
             HotkeyEvent::Triggers(triggers) => self.triggers_changed(triggers),
             HotkeyEvent::Captured(captured) => self.captured(captured),
+            HotkeyEvent::RecordingLost(why) => self.input_lost(&why),
             HotkeyEvent::Configured { operation, result } => self.configured(operation, result),
         }
     }
@@ -1173,8 +1174,10 @@ impl<P: Platform> Controller<P> {
     }
 
     /// What the keyboard needs watching for now: the hotkey's modifiers
-    /// while a start waits for them, and the hotkeys that stop the run that
-    /// is going, until it is told to stop.
+    /// while a start waits for them, the hotkeys that stop the run that is
+    /// going, until it is told to stop, and the recording hotkey while a
+    /// recording runs, so a game that turns hotkeys off cannot keep it out
+    /// (#142).
     fn watching(&self) -> Watching {
         match &self.state {
             State::Release(..) => Watching {
@@ -1184,6 +1187,10 @@ impl<P: Platform> Controller<P> {
             State::Running(running) if !running.stopping() => Watching {
                 release: false,
                 stops: running.stops(),
+            },
+            State::Recording(..) => Watching {
+                release: false,
+                stops: vec![Action::ToggleRecording],
             },
             _ => Watching::default(),
         }

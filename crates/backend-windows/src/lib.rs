@@ -12,6 +12,7 @@
 // Windows alone; on other systems the crate is empty.
 #![cfg(windows)]
 
+mod clock;
 mod delivery;
 #[cfg(any(test, feature = "desktop"))]
 pub mod desktop;
@@ -24,6 +25,7 @@ mod message;
 mod message_thread;
 mod modifiers;
 mod output;
+mod raw_input;
 mod resend;
 mod run_timer;
 mod screens;
@@ -34,10 +36,11 @@ mod tray;
 pub mod watchdog;
 mod watched;
 
+pub use clock::local_time;
 pub use delivery::{Context, Delivery, foreground_takes_input};
 pub use dpi::become_per_monitor_aware;
 pub use elevation::is_elevated;
-pub use hotkeys::{HotkeyReading, Sink};
+pub use hotkeys::{HotkeyReading, RecordSink, Recorded, Sink};
 pub use instance::{ClaimError, Instance, claim};
 pub use language::display_languages;
 pub use message::show_error;

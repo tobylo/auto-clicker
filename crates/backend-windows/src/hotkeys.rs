@@ -13,6 +13,13 @@
 //! thread's handler, which can wait seconds on a sleep or a logoff. Events
 //! that carry the program's marker are dropped before anything sees them
 //! (decision 8), and nothing here logs a key.
+//!
+//! While a recording runs, the reader also names it, and what raw input
+//! says goes to the recording as well ([`recording`]), on the same thread
+//! in the same order: each event to the hotkeys first, then to the
+//! recording. A press that fires a hotkey reaches the recording as the
+//! press that fired it, before the hotkey's event, so the recording leaves
+//! the hotkey out.
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -26,35 +33,33 @@ use auto_clicker_core::hotkeys::{
 };
 use auto_clicker_core::input::{Held, Key};
 use auto_clicker_core::log;
+use auto_clicker_core::recording::{Heard, KeyInput};
 use windows_sys::Win32::Foundation::{
     ERROR_HOTKEY_ALREADY_REGISTERED, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyboardLayoutList, HKL, MAPVK_VK_TO_VSC_EX, MAPVK_VSC_TO_VK_EX, MOD_ALT,
-    MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyExW, MapVirtualKeyW,
-    RegisterHotKey, UnregisterHotKey,
-};
-use windows_sys::Win32::UI::Input::{
-    GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
-    RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD, RegisterRawInputDevices,
+    GetAsyncKeyState, GetKeyboardLayoutList, HKL, MAPVK_VSC_TO_VK_EX, MOD_ALT, MOD_CONTROL,
+    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyExW, RegisterHotKey, UnregisterHotKey,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, EVENT_SYSTEM_DESKTOPSWITCH, GIDC_REMOVAL, MSG, PM_REMOVE, PeekMessageW,
-    PostQuitMessage, RI_KEY_BREAK, RI_KEY_E0, WINEVENT_OUTOFCONTEXT, WM_APP, WM_HOTKEY, WM_INPUT,
-    WM_INPUT_DEVICE_CHANGE, WM_QUIT,
+    PostQuitMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_HOTKEY, WM_INPUT, WM_INPUT_DEVICE_CHANGE,
+    WM_QUIT,
 };
 
 use crate::message_thread::Remote;
 use crate::output::keys::{self, Code, code};
-use crate::output::{MARKER, received_key};
+use crate::raw_input::{self, Holder, Raw, RawKey};
 use crate::watchdog::Table;
+
+mod recording;
+
+use recording::Recording;
+pub use recording::{RecordSink, Recorded};
 
 /// Posted when the slot changed: the thread reads it.
 const WM_HOTKEYS_CHANGED: u32 = WM_APP + 5;
-
-/// The generic desktop page's keyboard usage, for raw input.
-const KEYBOARD: (u16, u16) = (1, 6);
 
 /// Gives each reader its id.
 static READERS: AtomicU64 = AtomicU64::new(0);
@@ -76,6 +81,8 @@ struct Wish {
     own: Arc<Table>,
     send: Sink,
     watching: Watching,
+    /// The recording that runs, if one does, and where what it heard goes.
+    recording: Option<(u64, RecordSink)>,
 }
 
 /// One reader's hotkeys, registered on the message thread while this
@@ -108,6 +115,7 @@ impl Remote {
                 own,
                 send,
                 watching: Watching::default(),
+                recording: None,
             });
         });
         let reading = HotkeyReading {
@@ -142,6 +150,22 @@ impl HotkeyReading {
         });
         self.remote.post(WM_HOTKEYS_CHANGED, 0, 0)
     }
+
+    /// The recording with this id runs now, and what raw input says goes
+    /// to `sink`; or, with `None`, no recording runs.
+    ///
+    /// # Errors
+    /// The window is gone, or Windows refused the post. A recording asked
+    /// for then never starts reading; one that ended stops reading at the
+    /// next raw event, which checks.
+    pub fn record(&self, recording: Option<(u64, RecordSink)>) -> io::Result<()> {
+        self.remote.wanted(|wanted| {
+            if let Some(wish) = wanted.reader.as_mut().filter(|wish| wish.id == self.id) {
+                wish.recording = recording;
+            }
+        });
+        self.remote.post(WM_HOTKEYS_CHANGED, 0, 0)
+    }
 }
 
 impl Drop for HotkeyReading {
@@ -171,6 +195,70 @@ struct Active {
     ids: Vec<(i32, Action)>,
     watching: Watching,
     registered: Registered,
+    bindings: Bindings,
+    /// The recording read for, while one runs.
+    recording: Option<Recording>,
+}
+
+/// What a step on the active hotkeys says, in order.
+enum Said {
+    Hotkey(HotkeyEvent),
+    Heard(Heard),
+}
+
+/// What the thread sends, with where it goes.
+enum Sent {
+    Hotkey(Sink, HotkeyEvent),
+    Heard(RecordSink, u64, Heard),
+}
+
+impl Sent {
+    /// The press that fired a hotkey, if this is one.
+    fn firing(&self) -> Option<Action> {
+        match self {
+            Sent::Heard(_, _, Heard::Key(input)) if input.pressed => input.fired,
+            _ => None,
+        }
+    }
+
+    /// Whether it is a press (`true`) or release (`false`) of one of
+    /// `codes`.
+    fn moves(&self, codes: &[u16], pressed: bool) -> bool {
+        matches!(self, Sent::Heard(_, _, Heard::Key(input))
+            if input.pressed == pressed && input.fired.is_none() && codes.contains(&input.code))
+    }
+}
+
+/// Sends what the thread says, in order.
+fn deliver(sent: Vec<Sent>) {
+    for sent in sent {
+        match sent {
+            Sent::Hotkey(send, event) => send(event),
+            Sent::Heard(sink, id, heard) => sink(id, Recorded::Heard(heard)),
+        }
+    }
+}
+
+impl Active {
+    /// What `events` say, each fired hotkey heard by the recording first
+    /// as the press of `key` (its binding's key when `None`) that fired it.
+    fn fired(&self, events: Vec<HotkeyEvent>, key: Option<u16>) -> Vec<Said> {
+        let mut said = Vec::new();
+        for event in events {
+            if let (HotkeyEvent::Fired(action), Some(_)) = (&event, &self.recording) {
+                let code = key.unwrap_or_else(|| self.bindings.binding(*action).key().code());
+                said.push(Said::Heard(Heard::Key(
+                    KeyInput::press(code).firing(*action),
+                )));
+            }
+            said.push(Said::Hotkey(event));
+        }
+        said
+    }
+}
+
+fn hotkeys(events: Vec<HotkeyEvent>) -> Vec<Said> {
+    events.into_iter().map(Said::Hotkey).collect()
 }
 
 thread_local! {
@@ -241,6 +329,11 @@ unsafe extern "system" fn desktop_switched(
 /// The slot changed: registers the wanted reader's hotkeys in place of the
 /// old one's, and passes on what the keyboard is watched for.
 fn changed(hwnd: HWND, remote: &Remote) {
+    deliver(catch_up(hwnd, remote));
+}
+
+/// Brings the thread up to the slot, and what that says.
+fn catch_up(hwnd: HWND, remote: &Remote) -> Vec<Sent> {
     // Copied out, so registering and logging never hold up a runtime that
     // takes the slot.
     let wish = remote
@@ -257,14 +350,54 @@ fn changed(hwnd: HWND, remote: &Remote) {
             watch_desktop(hwnd);
         }
     }
-    let watching = wish.map(|wish| wish.watching).unwrap_or_default();
+    let (watching, recording) = wish
+        .map(|wish| (wish.watching, wish.recording))
+        .unwrap_or_default();
     with_active(hwnd, |active, keyboard| {
-        if active.watching == watching {
-            return Vec::new();
+        let mut said = record(hwnd, active, recording);
+        if active.watching != watching {
+            active.watching = watching.clone();
+            said.extend(hotkeys(active.registered.watch(watching, keyboard)));
         }
-        active.watching = watching.clone();
-        active.registered.watch(watching, keyboard)
+        said
+    })
+}
+
+/// Reads for the recording the reader names, if it is not the one read
+/// for already: the old one's registration goes first. A new one hears
+/// what the user holds.
+fn record(hwnd: HWND, active: &mut Active, wanted: Option<(u64, RecordSink)>) -> Vec<Said> {
+    let current = active.recording.as_ref().map(|recording| recording.id);
+    if current == wanted.as_ref().map(|&(id, _)| id) {
+        return Vec::new();
+    }
+    active.recording = None;
+    let Some((id, sink)) = wanted else {
+        return Vec::new();
+    };
+    active.recording = Recording::start(id, sink, hwnd);
+    match active.recording {
+        Some(_) => vec![Said::Heard(Recording::held(&active.own))],
+        None => Vec::new(),
+    }
+}
+
+/// Whether the recording the reader names is not the one read for: a post
+/// that was lost, caught up at the next raw event.
+fn record_behind(remote: &Remote) -> bool {
+    let wanted = remote
+        .hotkeys()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .reader
+        .as_ref()
+        .and_then(|wish| wish.recording.as_ref().map(|&(id, _)| id));
+    let current = ACTIVE.with_borrow(|active| {
+        active
+            .as_ref()
+            .and_then(|active| active.recording.as_ref().map(|recording| recording.id))
     });
+    wanted != current
 }
 
 /// Unregisters every hotkey and stops reading the keyboard: the reader is
@@ -274,6 +407,8 @@ pub(crate) fn end(hwnd: HWND) {
     let Some(mut active) = ACTIVE.take() else {
         return;
     };
+    // Its registration goes with it.
+    active.recording = None;
     active
         .registered
         .end(&mut RawKeyboard::new(hwnd, &active.own));
@@ -288,12 +423,18 @@ pub(crate) fn end(hwnd: HWND) {
 }
 
 /// The session was locked, unlocked or switched, the input desktop
-/// switched, the system slept or woke, or a keyboard went away: the keys
-/// followed are forgotten (core's [`Registered::session_changed`]).
+/// switched, the system slept or woke, or a keyboard or mouse went away:
+/// the keys followed are forgotten (core's [`Registered::session_changed`]),
+/// and a recording reads what the user holds again.
 pub(crate) fn session_changed(hwnd: HWND) {
-    with_active(hwnd, |active, keyboard| {
-        active.registered.session_changed(keyboard)
-    });
+    deliver(with_active(hwnd, |active, keyboard| {
+        let mut said = Vec::new();
+        if active.recording.is_some() {
+            said.push(Said::Heard(Recording::held(&active.own)));
+        }
+        said.extend(hotkeys(active.registered.session_changed(keyboard)));
+        said
+    }));
 }
 
 /// What the window answers to a hotkey's or the keyboard's message;
@@ -314,7 +455,7 @@ pub(crate) fn answer(
             return Some(None);
         }
         WM_HOTKEYS_CHANGED => Remote::on_thread(|remote| changed(hwnd, remote)),
-        // A keyboard went away: what it held never comes up.
+        // A keyboard or mouse went away: what it held never comes up.
         WM_INPUT_DEVICE_CHANGE if u32::try_from(wparam) == Ok(GIDC_REMOVAL) => {
             session_changed(hwnd);
         }
@@ -329,88 +470,182 @@ pub(crate) fn answer(
 /// hotkey reads is newer than all of it. A hotkey that fires never shows
 /// its key's press in raw input (measured in the WN01 VM, build
 /// 26300.9974), so this never counts the hotkey's own press first.
+///
+/// What was queued may also hold what came after the hotkey's press (its
+/// key's release, its modifiers'): the recording hears the press where it
+/// went down, before the first of its chord's keys came up after the last
+/// went down, so it leaves the chord out.
 fn hotkey(hwnd: HWND, id: WPARAM) {
-    drain_input(hwnd);
-    with_active(hwnd, |active, keyboard| {
+    let mut sent = drain_input(hwnd);
+    let mut fired = with_active(hwnd, |active, keyboard| {
         let action = active
             .ids
             .iter()
             .find(|&&(registered, _)| usize::try_from(registered).ok() == Some(id))
             .map(|&(_, action)| action);
         match action {
-            Some(action) => active.registered.hotkey(action, keyboard),
+            Some(action) => {
+                let events = active.registered.hotkey(action, keyboard);
+                active.fired(events, None)
+            }
             None => Vec::new(),
         }
     });
+    let bindings = ACTIVE.with_borrow(|active| active.as_ref().map(|active| active.bindings));
+    if let (Some(at), Some(bindings)) = (
+        fired.iter().position(|one| one.firing().is_some()),
+        bindings,
+    ) {
+        let press = fired.remove(at);
+        if let Some(action) = press.firing() {
+            let place = pressed_at(&sent, &chord(bindings.binding(action)));
+            sent.insert(place, press);
+        }
+    }
+    sent.extend(fired);
+    deliver(sent);
+}
+
+/// The codes of `binding`'s key and modifiers, left and right.
+fn chord(binding: Binding) -> Vec<u16> {
+    let mut codes: Vec<u16> = binding
+        .modifiers()
+        .iter()
+        .flat_map(Modifier::codes)
+        .collect();
+    codes.push(binding.key().code());
+    codes
+}
+
+/// Where in `sent` a press of the chord of `codes` went down: after the
+/// last press of one of them, before the first release after it.
+fn pressed_at(sent: &[Sent], codes: &[u16]) -> usize {
+    let from = sent
+        .iter()
+        .rposition(|one| one.moves(codes, true))
+        .map_or(0, |last| last.saturating_add(1));
+    sent.iter()
+        .skip(from)
+        .position(|one| one.moves(codes, false))
+        .map_or(sent.len(), |first| from.saturating_add(first))
 }
 
 /// A `WM_INPUT`; the window procedure leaves it to `DefWindowProc` after.
 fn input(hwnd: HWND, lparam: LPARAM) {
-    let Some(event) = key_event(lparam) else {
-        return;
-    };
-    with_active(hwnd, |active, keyboard| match event {
-        KeyEvent::User { code, down } => active.registered.key(code, down, keyboard),
-        KeyEvent::OwnRelease(code) => active.registered.own_release(code, keyboard),
-        KeyEvent::OwnPress => Vec::new(),
-    });
+    deliver(heard(hwnd, lparam));
 }
 
-/// A keyboard event raw input reported.
-enum KeyEvent {
-    /// The user's key went down or came up.
-    User { code: u16, down: bool },
-    /// The program let go of a key it held: whatever the key state said
-    /// of it, it is up now.
-    OwnRelease(u16),
-    /// The program pressed a key: never seen (decision 8).
-    OwnPress,
+/// What a `WM_INPUT` says. A recording the reader no longer names stops
+/// reading first, so no event reaches one that ended.
+fn heard(hwnd: HWND, lparam: LPARAM) -> Vec<Sent> {
+    let mut sent = Vec::new();
+    Remote::on_thread(|remote| {
+        if record_behind(remote) {
+            sent = catch_up(hwnd, remote);
+        }
+    });
+    let Some(raw) = raw_input::read(lparam) else {
+        return sent;
+    };
+    sent.extend(with_active(hwnd, |active, keyboard| match raw {
+        Raw::Key(key) => key_input(active, &key, keyboard),
+        Raw::Mouse(mouse) => match &mut active.recording {
+            // The program's own is never heard (decision 8).
+            Some(recording) if !mouse.marked => recording
+                .mouse(&mouse)
+                .into_iter()
+                .map(Said::Heard)
+                .collect(),
+            _ => Vec::new(),
+        },
+    }));
+    sent
+}
+
+/// A key raw input reported, to the hotkeys and then the recording. The
+/// program's press is never seen, and its release only tells the hotkeys
+/// that whatever the key state said of the key, it is up now. A press that
+/// fires a stop reaches the recording as the press that fired it.
+fn key_input(active: &mut Active, key: &RawKey, keyboard: &mut RawKeyboard<'_>) -> Vec<Said> {
+    let &RawKey { code, down, marked } = key;
+    if marked {
+        let events = match down {
+            true => Vec::new(),
+            false => active.registered.own_release(code, keyboard),
+        };
+        return hotkeys(events);
+    }
+    let events = active.registered.key(code, down, keyboard);
+    let fires = down
+        && events
+            .iter()
+            .any(|event| matches!(event, HotkeyEvent::Fired(_)));
+    if fires {
+        return active.fired(events, Some(code));
+    }
+    let mut said = Vec::new();
+    if active.recording.is_some() {
+        said.push(Said::Heard(Heard::Key(KeyInput::new(code, down))));
+    }
+    said.extend(hotkeys(events));
+    said
 }
 
 /// Handles every `WM_INPUT` waiting in the queue, in order. Each takes
 /// microseconds, so no keyboard outruns the loop; only a program flooding
 /// the input stream faster could, which holds up the whole desktop as
 /// well. A `WM_QUIT`, which `PeekMessage` takes whatever the filter, is
-/// posted again for the thread's loop, which ends on it.
+/// posted again for the thread's loop, which ends on it. What they say
+/// is the caller's to send.
 #[allow(unsafe_code)]
-fn drain_input(hwnd: HWND) {
+fn drain_input(hwnd: HWND) -> Vec<Sent> {
+    let mut sent = Vec::new();
     let mut message = MSG::default();
     loop {
         // SAFETY: `message` is a live, writable `MSG`; only this window's
         // `WM_INPUT` is taken, and `WM_QUIT`.
         let got = unsafe { PeekMessageW(&mut message, hwnd, WM_INPUT, WM_INPUT, PM_REMOVE) };
         if got == 0 {
-            return;
+            return sent;
         }
         if message.message == WM_QUIT {
             // The exit code `PostQuitMessage` put in `wParam`.
             let code = i32::try_from(message.wParam).unwrap_or(i32::MAX);
             // SAFETY: plain call; the thread's loop ends on it.
             unsafe { PostQuitMessage(code) };
-            return;
+            return sent;
         }
-        input(hwnd, message.lParam);
+        sent.extend(heard(hwnd, message.lParam));
         // SAFETY: the message as Windows queued it; its default handling
         // frees the raw input's data.
         unsafe { DefWindowProcW(hwnd, WM_INPUT, message.wParam, message.lParam) };
     }
 }
 
-/// Runs `step` on the active hotkeys, then sends what it says.
+/// Runs `step` on the active hotkeys; what it says, in order, with where
+/// each goes. A recording's events go nowhere once it ended in `step`.
 fn with_active(
     hwnd: HWND,
-    step: impl FnOnce(&mut Active, &mut RawKeyboard<'_>) -> Vec<HotkeyEvent>,
-) {
-    let sent = ACTIVE.with_borrow_mut(|active| {
-        let active = active.as_mut()?;
+    step: impl FnOnce(&mut Active, &mut RawKeyboard<'_>) -> Vec<Said>,
+) -> Vec<Sent> {
+    ACTIVE.with_borrow_mut(|active| {
+        let Some(active) = active.as_mut() else {
+            return Vec::new();
+        };
         let own = Arc::clone(&active.own);
         let mut keyboard = RawKeyboard::new(hwnd, &own);
-        let events = step(active, &mut keyboard);
-        Some((Arc::clone(&active.send), events))
-    });
-    if let Some((send, events)) = sent {
-        events.into_iter().for_each(|event| send(event));
-    }
+        let said = step(active, &mut keyboard);
+        let recording = active.recording.as_ref().map(Recording::sender);
+        said.into_iter()
+            .filter_map(|said| match said {
+                Said::Hotkey(event) => Some(Sent::Hotkey(Arc::clone(&active.send), event)),
+                Said::Heard(heard) => {
+                    let (id, sink) = recording.as_ref()?;
+                    Some(Sent::Heard(Arc::clone(sink), *id, heard))
+                }
+            })
+            .collect()
+    })
 }
 
 /// Registers each of `wish`'s bindings, and tells its reader the triggers
@@ -449,6 +684,8 @@ fn register(hwnd: HWND, wish: &Wish) -> Active {
         ids,
         watching: Watching::default(),
         registered: Registered::new(taken, |binding| set_off_here(binding.key())),
+        bindings: wish.bindings,
+        recording: None,
     }
 }
 
@@ -466,7 +703,7 @@ fn hotkey_id(reader: u64, index: usize) -> i32 {
 }
 
 /// Keys Windows reports in raw input otherwise than they are sent, which
-/// WN09b measures before reading them back: SysRq (Alt+PrintScreen comes as
+/// WN09c measures before reading them back: SysRq (Alt+PrintScreen comes as
 /// plain 0x54), Pause (Ctrl+Pause comes as Break), Hangeul and Hanja. A
 /// hotkey on one could not be stopped behind a game that turns hotkeys
 /// off, so it is not registered yet.
@@ -609,61 +846,6 @@ fn setting_off(key: Key) -> Vec<Key> {
     keys
 }
 
-/// The key event a `WM_INPUT` reports; `None` for anything but a keyboard
-/// event of a key the program knows. What carries the program's marker is
-/// told apart, and only its releases say anything.
-#[allow(unsafe_code)]
-fn key_event(lparam: LPARAM) -> Option<KeyEvent> {
-    let mut input = RAWINPUT::default();
-    let mut size = u32::try_from(size_of::<RAWINPUT>()).ok()?;
-    let header = u32::try_from(size_of::<RAWINPUTHEADER>()).ok()?;
-    // SAFETY: `lparam` is the handle the message carries; `input` is
-    // `size` writable bytes, room for any keyboard or mouse event.
-    let read = unsafe {
-        GetRawInputData(
-            lparam as HRAWINPUT,
-            RID_INPUT,
-            (&raw mut input).cast(),
-            &mut size,
-            header,
-        )
-    };
-    let failed = read == u32::MAX || read == 0;
-    if failed {
-        return None;
-    }
-    if input.header.dwType != RIM_TYPEKEYBOARD {
-        return None;
-    }
-    // SAFETY: a keyboard event, so the union holds its keyboard part.
-    let keyboard = unsafe { input.data.keyboard };
-    let flags = u32::from(keyboard.Flags);
-    let down = flags & RI_KEY_BREAK == 0;
-    if keyboard.ExtraInformation == MARKER && down {
-        return Some(KeyEvent::OwnPress);
-    }
-    let (scan, extended) = scan_code(keyboard.MakeCode, flags, keyboard.VKey)?;
-    let code = received_key(scan, extended, keyboard.VKey)?.code();
-    if keyboard.ExtraInformation == MARKER {
-        return Some(KeyEvent::OwnRelease(code));
-    }
-    Some(KeyEvent::User { code, down })
-}
-
-/// The set-1 scan code of a raw keyboard event, and whether it is an `E0`
-/// key. Another program may send a key by its virtual key alone, with no
-/// scan code: the layout's scan code for that virtual key stands in.
-#[allow(unsafe_code)]
-fn scan_code(made: u16, flags: u32, vk: u16) -> Option<(u8, bool)> {
-    if made != 0 {
-        return Some((u8::try_from(made).ok()?, flags & RI_KEY_E0 != 0));
-    }
-    // SAFETY: plain call.
-    let mapped = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) };
-    let extended = mapped & 0xff00 == 0xe000;
-    Some((u8::try_from(mapped & 0xff).ok()?, extended)).filter(|&(scan, _)| scan != 0)
-}
-
 /// Raw keyboard input for this thread's window, and the user's key state:
 /// a key the program holds (in the watchdog's table) is never read as the
 /// user's. Its marked release still reaches core, but only to take back
@@ -677,40 +859,22 @@ impl<'a> RawKeyboard<'a> {
     fn new(window: HWND, own: &'a Table) -> RawKeyboard<'a> {
         RawKeyboard { window, own }
     }
-
-    #[allow(unsafe_code)]
-    fn register(flags: u32, target: HWND) -> io::Result<()> {
-        let device = RAWINPUTDEVICE {
-            usUsagePage: KEYBOARD.0,
-            usUsage: KEYBOARD.1,
-            dwFlags: flags,
-            hwndTarget: target,
-        };
-        let size = u32::try_from(size_of::<RAWINPUTDEVICE>()).unwrap_or(u32::MAX);
-        // SAFETY: one device, fully set, alive for the call.
-        if unsafe { RegisterRawInputDevices(&device, 1, size) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
 }
 
 impl Keyboard for RawKeyboard<'_> {
-    /// Reads every keyboard, whatever window is in front.
+    /// Reads every keyboard, whatever window is in front, unless a
+    /// recording reads them already.
     fn start(&mut self) -> io::Result<()> {
-        RawKeyboard::register(RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, self.window).inspect_err(|err| {
+        raw_input::claim(Holder::Hotkeys, self.window).inspect_err(|err| {
             log::line(format_args!(
                 "auto-clicker: the keyboard could not be read for the hotkeys: {err}"
             ));
         })
     }
 
+    /// Stops reading them, unless a recording still does.
     fn stop(&mut self) {
-        if let Err(err) = RawKeyboard::register(RIDEV_REMOVE, null_mut()) {
-            log::line(format_args!(
-                "auto-clicker: the keyboard's registration could not be removed: {err}"
-            ));
-        }
+        raw_input::release(Holder::Hotkeys);
     }
 
     #[allow(unsafe_code)]

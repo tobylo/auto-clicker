@@ -1,0 +1,651 @@
+//! What a recording hears on the message thread. The device tests read
+//! raw input from what they send into the WN01 VM's desktop, behind a
+//! window of their own, so no key reaches anything else; they take turns
+//! with the hotkeys' tests:
+//!
+//! ```text
+//! scripts/windows-vm/vm run --timeout 900 --workdir 'C:\work\<dir>' -- cargo test --locked -p auto-clicker-backend-windows hotkeys:: -- --ignored --test-threads=1
+//! ```
+
+use std::sync::{Mutex, PoisonError, mpsc};
+use std::time::{Duration, Instant};
+
+use auto_clicker_core::hotkeys::{Action, HotkeyEvent, Watching};
+use auto_clicker_core::input::{Key, PressState};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    SendInput,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GIDC_REMOVAL, WM_INPUT_DEVICE_CHANGE};
+
+use super::*;
+use crate::desktop::{self, Front};
+use crate::hotkeys::tests::{TURN, own, rare, reads};
+use crate::hotkeys::{HotkeyReading, RecordSink, Sink};
+use crate::message_thread::MessageThread;
+use crate::message_thread::tests::{ARRIVAL, JOIN, started};
+use crate::output::MARKER;
+use crate::output::keys::{Code, code};
+
+/// A recording, its id, and nothing claimed: its drop lets go of nothing.
+fn recording() -> Recording {
+    let sink: RecordSink = Arc::new(|_, _| {});
+    Recording {
+        id: 1,
+        sink,
+        rest: 0,
+    }
+}
+
+fn mouse(buttons: u32, wheel: i16, motion: Option<(i32, i32)>) -> RawMouse {
+    RawMouse {
+        buttons: u16::try_from(buttons).unwrap(),
+        wheel,
+        motion,
+        marked: false,
+    }
+}
+
+fn press(button: Button) -> Heard {
+    Heard::Key(KeyInput::press(button.code()))
+}
+
+fn release(button: Button) -> Heard {
+    Heard::Key(KeyInput::release(button.code()))
+}
+
+#[test]
+fn a_mouse_event_is_heard_motion_first_then_its_buttons_then_whole_notches() {
+    let mut recording = recording();
+    let all = RI_MOUSE_LEFT_BUTTON_UP | RI_MOUSE_RIGHT_BUTTON_DOWN | RI_MOUSE_BUTTON_4_DOWN;
+    let heard = recording.mouse(&mouse(all | RI_MOUSE_WHEEL, 240, Some((3, -2))));
+    let wanted = [
+        Heard::Motion { dx: 3, dy: -2 },
+        release(Button::Left),
+        press(Button::Right),
+        press(Button::Side),
+        Heard::Wheel(2),
+    ];
+    assert!(heard == wanted, "{}", heard.len());
+    let back = recording.mouse(&mouse(
+        RI_MOUSE_BUTTON_5_DOWN | RI_MOUSE_BUTTON_5_UP,
+        0,
+        None,
+    ));
+    assert!(back == [press(Button::Extra), release(Button::Extra)]);
+    // An absolute move, or none: no motion.
+    assert!(recording.mouse(&mouse(0, 0, Some((0, 0)))).is_empty());
+}
+
+#[test]
+fn the_wheel_keeps_what_falls_short_of_a_notch_either_way() {
+    let mut recording = recording();
+    let turn =
+        |recording: &mut Recording, by: i16| recording.mouse(&mouse(RI_MOUSE_WHEEL, by, None));
+    assert!(turn(&mut recording, 60).is_empty());
+    assert!(turn(&mut recording, 60) == [Heard::Wheel(1)]);
+    assert!(turn(&mut recording, -90).is_empty());
+    assert!(turn(&mut recording, 30).is_empty());
+    assert!(turn(&mut recording, -150) == [Heard::Wheel(-1)]);
+    assert!(turn(&mut recording, -90) == [Heard::Wheel(-1)]);
+    // A turn without the wheel's flag is no turn.
+    assert!(recording.mouse(&mouse(0, 120, None)).is_empty());
+}
+
+/// What the thread said to a test, in order.
+enum Got {
+    Hotkey(HotkeyEvent),
+    Heard(u64, Heard),
+    Lost(u64),
+}
+
+/// A key's press or release, for a test's message: its code alone.
+fn shown(got: &Got) -> String {
+    match got {
+        Got::Hotkey(event) => format!("{event:?}"),
+        Got::Heard(id, Heard::Key(input)) => format!("{id}: {input:?}"),
+        Got::Heard(id, Heard::Motion { dx, dy }) => format!("{id}: motion {dx} {dy}"),
+        Got::Heard(id, Heard::Wheel(notches)) => format!("{id}: wheel {notches}"),
+        Got::Heard(id, Heard::Held(held)) => format!("{id}: held {held:?}"),
+        Got::Lost(id) => format!("{id}: lost"),
+    }
+}
+
+/// Both sinks into one channel, so the test sees their order.
+fn sinks() -> (Sink, RecordSink, mpsc::Receiver<Got>) {
+    let (said, got) = mpsc::channel();
+    let hotkeys = Mutex::new(said.clone());
+    let sink: Sink = Arc::new(move |event| {
+        let _ = hotkeys.lock().unwrap().send(Got::Hotkey(event));
+    });
+    let recording = Mutex::new(said);
+    let record: RecordSink = Arc::new(move |id, recorded| {
+        let got = match recorded {
+            Recorded::Heard(heard) => Got::Heard(id, heard),
+            Recorded::Lost(_) => Got::Lost(id),
+        };
+        let _ = recording.lock().unwrap().send(got);
+    });
+    (sink, record, got)
+}
+
+/// What arrives within `within`.
+fn arrived(got: &mpsc::Receiver<Got>, within: Duration) -> Vec<Got> {
+    let deadline = Instant::now() + within;
+    let mut all = Vec::new();
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match got.recv_timeout(left) {
+            Ok(one) => all.push(one),
+            Err(_) => break,
+        }
+    }
+    all
+}
+
+/// Waits for the first that `wanted` takes, and what came before it.
+fn until(got: &mpsc::Receiver<Got>, wanted: impl Fn(&Got) -> bool) -> Vec<Got> {
+    let mut before = Vec::new();
+    loop {
+        let one = got.recv_timeout(ARRIVAL).unwrap_or_else(|_| {
+            let all: Vec<String> = before.iter().map(shown).collect();
+            panic!("never came, after {all:#?}")
+        });
+        let done = wanted(&one);
+        before.push(one);
+        if done {
+            return before;
+        }
+    }
+}
+
+fn is_held(got: &Got) -> bool {
+    matches!(got, Got::Heard(_, Heard::Held(_)))
+}
+
+/// The keys and buttons a recording heard among `all`, as `(code, down)`.
+fn keys_heard(all: &[Got]) -> Vec<(u16, bool)> {
+    all.iter()
+        .filter_map(|got| match got {
+            Got::Heard(_, Heard::Key(input)) => Some((input.code, input.pressed)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn key_code(name: &str) -> u16 {
+    Key::from_name(name).unwrap().code()
+}
+
+/// Who sends an event: the program, with its marker, or another program.
+#[derive(Clone, Copy)]
+enum By {
+    Program,
+    Another,
+}
+
+impl By {
+    fn extra(self) -> usize {
+        match self {
+            By::Program => usize::try_from(MARKER).unwrap(),
+            By::Another => 0,
+        }
+    }
+}
+
+/// A key as its scan code (with the extended flag) or virtual key gives it.
+fn key_input(key: Code, state: PressState, by: By) -> INPUT {
+    let up = match state {
+        PressState::Down => 0,
+        PressState::Up => KEYEVENTF_KEYUP,
+    };
+    let (vk, scan, flags) = match key {
+        Code::Scan { scan, extended } => {
+            let extended = if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
+            (0, u16::from(scan), KEYEVENTF_SCANCODE | extended)
+        }
+        Code::Virtual(vk) => (vk, 0, 0),
+    };
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: scan,
+                dwFlags: flags | up,
+                dwExtraInfo: by.extra(),
+                ..KEYBDINPUT::default()
+            },
+        },
+    }
+}
+
+/// F24 down and up.
+fn f24_tap(by: By) -> [INPUT; 2] {
+    [
+        key_input(F24, PressState::Down, by),
+        key_input(F24, PressState::Up, by),
+    ]
+}
+
+/// A mouse event: `flags`, with `amount` as the move right or the turn.
+fn mouse_input(flags: u32, amount: i32, by: By) -> INPUT {
+    let moves = flags == MOUSEEVENTF_MOVE;
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: if moves { amount } else { 0 },
+                mouseData: if moves { 0 } else { amount.cast_unsigned() },
+                dwFlags: flags,
+                dwExtraInfo: by.extra(),
+                ..MOUSEINPUT::default()
+            },
+        },
+    }
+}
+
+#[allow(unsafe_code)]
+fn send(inputs: &[INPUT]) {
+    let count = u32::try_from(inputs.len()).unwrap();
+    let size = i32::try_from(size_of::<INPUT>()).unwrap();
+    // SAFETY: `count` fully set `INPUT`s of their own size.
+    assert_eq!(unsafe { SendInput(count, inputs.as_ptr(), size) }, count);
+}
+
+/// F24, a key nothing in the VM uses.
+const F24: Code = Code::Scan {
+    scan: 0x76,
+    extended: false,
+};
+
+/// A message thread reading `rare()`'s hotkeys, with a window of the
+/// test's own in front (turning hotkeys off when `no_hotkeys`), and the
+/// recording `id` read for once its held state came.
+struct Reading {
+    _front: Front,
+    reading: HotkeyReading,
+    thread: MessageThread,
+    record: RecordSink,
+    got: mpsc::Receiver<Got>,
+}
+
+impl Reading {
+    fn start(no_hotkeys: bool, id: Option<u64>) -> Reading {
+        let front = Front::open(no_hotkeys).unwrap();
+        desktop::click(front.area().centre(), desktop::Button::Left).unwrap();
+        let deadline = Instant::now() + ARRIVAL;
+        while !front.in_front() {
+            assert!(Instant::now() < deadline, "the test window is not in front");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (thread, _) = started();
+        let (sink, record, got) = sinks();
+        let reading = thread.remote().read_hotkeys(rare(), own(), sink).unwrap();
+        // The triggers, and that Windows took the hotkeys.
+        until(&got, |got| {
+            matches!(got, Got::Hotkey(HotkeyEvent::Status(_)))
+        });
+        let started = Reading {
+            _front: front,
+            reading,
+            thread,
+            record,
+            got,
+        };
+        if let Some(id) = id {
+            started.record(Some(id));
+            until(&started.got, is_held);
+        }
+        started
+    }
+
+    fn record(&self, id: Option<u64>) {
+        let recording = id.map(|id| (id, Arc::clone(&self.record)));
+        self.reading.record(recording).unwrap();
+    }
+
+    fn end(self) {
+        drop(self.reading);
+        self.thread.quit_and_join(JOIN).unwrap();
+    }
+}
+
+fn stops(actions: &[Action]) -> Watching {
+    Watching {
+        release: false,
+        stops: actions.to_vec(),
+    }
+}
+
+#[test]
+#[ignore = "reads raw input on a message thread: run in the WN01 VM through `vm run`"]
+fn a_recording_reads_the_keyboard_and_mouse_until_it_ends_whatever_the_hotkeys_read() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = Reading::start(false, None);
+    reads(0);
+    // The recording reads both, and the hotkeys letting go leave them.
+    reading.record(Some(1));
+    reads(2);
+    reading
+        .reading
+        .watch(stops(&[Action::ToggleRecording]))
+        .unwrap();
+    reading.record(None);
+    reads(1);
+    reading.reading.watch(Watching::default()).unwrap();
+    reads(0);
+    // The recording letting go leaves the hotkeys' keyboard.
+    reading
+        .reading
+        .watch(stops(&[Action::ToggleClicking]))
+        .unwrap();
+    reads(1);
+    reading.record(Some(2));
+    reads(2);
+    reading.reading.watch(Watching::default()).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(super::super::tests::raw_registrations(), 2);
+    reading.record(None);
+    reads(0);
+    // A reader that ends takes its recording's with it.
+    reading.record(Some(3));
+    reads(2);
+    reading.end();
+    reads(0);
+}
+
+#[test]
+#[ignore = "sends input into the desktop: run in the WN01 VM through `vm run`"]
+fn a_recording_hears_the_users_input_and_never_the_programs() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = Reading::start(false, Some(5));
+    send(&f24_tap(By::Program));
+    send(&[
+        mouse_input(MOUSEEVENTF_MOVE, 7, By::Program),
+        mouse_input(MOUSEEVENTF_WHEEL, 120, By::Program),
+    ]);
+    // Another program's input counts as the user's.
+    send(&f24_tap(By::Another));
+    send(&[
+        mouse_input(MOUSEEVENTF_MOVE, 5, By::Another),
+        mouse_input(MOUSEEVENTF_WHEEL, 60, By::Another),
+        mouse_input(MOUSEEVENTF_WHEEL, 60, By::Another),
+    ]);
+    let all = arrived(&reading.got, Duration::from_millis(500));
+    let f24 = key_code("f24");
+    let shown_all: Vec<String> = all.iter().map(shown).collect();
+    assert_eq!(
+        keys_heard(&all),
+        [(f24, true), (f24, false)],
+        "{shown_all:#?}"
+    );
+    let moves: Vec<(i32, i32)> = all
+        .iter()
+        .filter_map(|got| match got {
+            Got::Heard(5, Heard::Motion { dx, dy }) => Some((*dx, *dy)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moves, [(5, 0)], "{shown_all:#?}");
+    let wheel = all
+        .iter()
+        .filter(|got| matches!(got, Got::Heard(5, Heard::Wheel(_))))
+        .count();
+    assert_eq!(wheel, 1, "{shown_all:#?}");
+    assert!(all.iter().all(|got| matches!(got, Got::Heard(5, _))));
+    // Once it ends, nothing is heard.
+    reading.record(None);
+    reads(0);
+    send(&f24_tap(By::Another));
+    let after = arrived(&reading.got, Duration::from_millis(300));
+    assert!(
+        after.is_empty(),
+        "{:?}",
+        after.iter().map(shown).collect::<Vec<_>>()
+    );
+    reading.end();
+}
+
+/// Ctrl, Alt and Shift by scan code, and F22, `rare`'s recording hotkey.
+const CHORD: [u16; 4] = [0x1d, 0x38, 0x2a, 0x6d];
+
+/// Taps `rare`'s recording hotkey, every key let go at once.
+fn tap_recording_hotkey() {
+    let _up = LetGo;
+    let mut tap: Vec<(u16, bool)> = CHORD.iter().map(|&scan| (scan, true)).collect();
+    tap.extend(CHORD.iter().rev().map(|&scan| (scan, false)));
+    desktop::keys(&tap).unwrap();
+}
+
+/// Lets go of [`CHORD`] when dropped, so a test that fails leaves nothing
+/// down.
+struct LetGo;
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        let up: Vec<(u16, bool)> = CHORD.iter().map(|&scan| (scan, false)).collect();
+        let _ = desktop::keys(&up);
+    }
+}
+
+/// The recording heard the hotkey's press as the press that fired it,
+/// after its chord went down and before any of it came up, and once; the
+/// hotkey's event came after it.
+fn fired_as_its_press(all: &[Got]) {
+    let shown_all: Vec<String> = all.iter().map(shown).collect();
+    let f22 = key_code("f22");
+    let firing = KeyInput::press(f22).firing(Action::ToggleRecording);
+    let at = all
+        .iter()
+        .position(|got| matches!(got, Got::Heard(9, Heard::Key(input)) if *input == firing))
+        .unwrap_or_else(|| panic!("no firing press in {shown_all:#?}"));
+    let fired = all
+        .iter()
+        .position(|got| matches!(got, Got::Hotkey(HotkeyEvent::Fired(_))))
+        .unwrap_or_else(|| panic!("no hotkey in {shown_all:#?}"));
+    assert!(at < fired, "{shown_all:#?}");
+    let before = keys_heard(&all[..at]);
+    let after = keys_heard(&all[at + 1..]);
+    assert_eq!(before.len(), 3, "{shown_all:#?}");
+    assert!(before.iter().all(|&(_, down)| down), "{shown_all:#?}");
+    // The chord's releases, and the test's letting go of it again.
+    assert!(after.iter().all(|&(_, down)| !down), "{shown_all:#?}");
+    assert!(after.len() >= 4, "{shown_all:#?}");
+}
+
+/// What arrives up to the hotkey's event, and for a while after.
+fn through_the_hotkey(got: &mpsc::Receiver<Got>) -> Vec<Got> {
+    let mut all = until(got, |got| matches!(got, Got::Hotkey(HotkeyEvent::Fired(_))));
+    all.extend(arrived(got, Duration::from_millis(300)));
+    all
+}
+
+#[test]
+#[ignore = "presses a hotkey in the desktop: run in the WN01 VM through `vm run`"]
+fn a_hotkey_reaches_the_recording_as_the_press_that_fired_it_before_its_event() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = Reading::start(false, Some(9));
+    tap_recording_hotkey();
+    fired_as_its_press(&through_the_hotkey(&reading.got));
+    reading.end();
+}
+
+#[test]
+#[ignore = "presses a hotkey in the desktop behind a window that turns hotkeys off: run in the WN01 VM through `vm run`"]
+fn behind_a_window_that_turns_hotkeys_off_the_stop_is_heard_as_the_press_that_fired_it() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = Reading::start(true, Some(9));
+    reading
+        .reading
+        .watch(stops(&[Action::ToggleRecording]))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    tap_recording_hotkey();
+    let all = through_the_hotkey(&reading.got);
+    fired_as_its_press(&all);
+    // Heard once, by raw input alone.
+    let fires = all
+        .iter()
+        .filter(|got| matches!(got, Got::Hotkey(HotkeyEvent::Fired(_))))
+        .count();
+    assert_eq!(fires, 1, "fired twice");
+    reading.end();
+}
+
+#[test]
+#[ignore = "holds a key in the desktop: run in the WN01 VM through `vm run`"]
+fn what_the_user_holds_is_read_at_the_start_and_again_after_a_device_goes() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let f24 = key_code("f24");
+    let _up = F24Up;
+    send(&[key_input(F24, PressState::Down, By::Another)]);
+    let reading = Reading::start(false, None);
+    reading.record(Some(4));
+    let at_start = until(&reading.got, is_held);
+    let held_at = |all: &[Got]| match all.last() {
+        Some(Got::Heard(4, Heard::Held(held))) => held.clone(),
+        _ => panic!("no held state"),
+    };
+    assert!(held_at(&at_start).contains(&f24));
+    send(&[key_input(F24, PressState::Up, By::Another)]);
+    until(
+        &reading.got,
+        |got| matches!(got, Got::Heard(4, Heard::Key(input)) if input.code == f24 && !input.pressed),
+    );
+    // A keyboard or a mouse went: read again, F24 up now.
+    reading
+        .thread
+        .remote()
+        .post(
+            WM_INPUT_DEVICE_CHANGE,
+            usize::try_from(GIDC_REMOVAL).unwrap(),
+            0,
+        )
+        .unwrap();
+    let again = until(&reading.got, is_held);
+    assert!(!held_at(&again).contains(&f24));
+    reading.end();
+}
+
+/// Lets go of F24 when dropped.
+struct F24Up;
+
+impl Drop for F24Up {
+    fn drop(&mut self) {
+        send(&[key_input(F24, PressState::Up, By::Another)]);
+    }
+}
+
+#[test]
+#[ignore = "reads raw input on a message thread: run in the WN01 VM through `vm run`"]
+fn a_recording_that_ended_without_its_post_stops_reading_at_the_next_event() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = Reading::start(false, Some(6));
+    reads(2);
+    // The end, as a post that never arrived leaves it.
+    reading.thread.remote().wanted(|wanted| {
+        if let Some(wish) = wanted.reader.as_mut() {
+            wish.recording = None;
+        }
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(super::super::tests::raw_registrations(), 2);
+    send(&f24_tap(By::Another));
+    reads(0);
+    let after = arrived(&reading.got, Duration::from_millis(300));
+    assert!(
+        after.is_empty(),
+        "{:?}",
+        after.iter().map(shown).collect::<Vec<_>>()
+    );
+    reading.end();
+}
+
+/// Keys that act on Windows itself and take the foreground, as output's
+/// sweep leaves them out.
+const NOT_SWEPT: [&str; 3] = ["sysrq", "leftmeta", "rightmeta"];
+
+/// Keys without a name the sweep sends too: Zenkaku/Hankaku, the IME keys,
+/// Hangeul, Hanja and Yen, which raw input reports with no virtual key.
+/// The other unnamed keys launch programs (Calculator, Mail, the browser)
+/// or act on the machine (Power, Sleep), so they are left out.
+const UNNAMED_SWEPT: [u16; 8] = [85, 90, 91, 92, 93, 122, 123, 124];
+
+/// Sends `key` as a keyboard would, with no marker; the code raw input
+/// reads it back as. A key sent as another's scan code is read back as
+/// that one (Zenkaku/Hankaku as F24).
+fn tap(key: Key, state: PressState) -> u16 {
+    let code = code(key).unwrap();
+    send(&[key_input(code, state, By::Another)]);
+    let heard_as = match code {
+        Code::Scan { scan, extended } => crate::output::received_key(scan, extended, 0),
+        Code::Virtual(_) => Some(key),
+    };
+    heard_as.unwrap().code()
+}
+
+/// Whether the sweep sends `key`.
+fn swept(key: Key) -> bool {
+    match key.name() {
+        Some(name) => !NOT_SWEPT.contains(&name),
+        None => UNNAMED_SWEPT.contains(&key.code()),
+    }
+}
+
+/// Lock keys are tapped twice, so each ends as it started.
+fn taps(key: Key) -> usize {
+    match key.name() {
+        Some("capslock" | "numlock" | "scrolllock") => 2,
+        _ => 1,
+    }
+}
+
+#[test]
+#[ignore = "sends every key into a window of its own: run in the WN01 VM through `vm run`"]
+fn every_key_the_program_can_send_is_heard_as_itself_in_raw_input() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = Reading::start(false, Some(8));
+    let keys: Vec<Key> = keys::sendable().filter(|&key| swept(key)).collect();
+    let mut sent = Vec::new();
+    for &key in &keys {
+        for _ in 0..taps(key) {
+            sent.push((tap(key, PressState::Down), true));
+            sent.push((tap(key, PressState::Up), false));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let all = arrived(&reading.got, Duration::from_millis(1000));
+    let heard = keys_heard(&all);
+    let missed: Vec<&(u16, bool)> = sent.iter().filter(|key| !heard.contains(key)).collect();
+    let extra: Vec<&(u16, bool)> = heard.iter().filter(|key| !sent.contains(key)).collect();
+    println!(
+        "{} keys swept; missed {missed:?}; extra {extra:?}",
+        keys.len()
+    );
+    assert_eq!(heard, sent, "missed {missed:?}; extra {extra:?}");
+    reading.end();
+}
+
+#[test]
+#[ignore = "needs the owner to move a real mouse: run on the owner's PC through `pc run`"]
+fn a_real_mouses_motion_is_heard_as_relative_motion() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = Reading::start(false, Some(11));
+    println!("move the mouse now, for up to a minute");
+    // Nothing here injects motion: what comes is the mouse's own.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut moves = 0u32;
+    let mut travelled = 0i64;
+    while moves < 50 && Instant::now() < deadline {
+        if let Ok(Got::Heard(11, Heard::Motion { dx, dy })) =
+            reading.got.recv_timeout(Duration::from_millis(100))
+        {
+            moves += 1;
+            travelled += i64::from(dx.abs()) + i64::from(dy.abs());
+        }
+    }
+    println!("{moves} moves, {travelled} counts in all");
+    assert!(moves >= 50, "only {moves} relative moves were heard");
+    reading.end();
+}

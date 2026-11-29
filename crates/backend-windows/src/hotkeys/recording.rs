@@ -1,0 +1,205 @@
+//! A recording's side on the message thread (#142): what raw input says
+//! while one runs, as core's [`Heard`], tagged with the recording's id.
+//!
+//! The reader says which recording runs, as it says what the keyboard is
+//! watched for; while one does, the keyboard and the mouse are read
+//! ([`raw_input`]), and what the user holds is read from the system's key
+//! state at its start and after every reset. Keys and buttons are each
+//! event's own; the wheel goes in whole notches, its remainder kept for the
+//! next turn of the same recording. What the program sent is never heard
+//! (decision 8): the caller drops a marked event whole.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use auto_clicker_core::hotkeys::Unavailable;
+use auto_clicker_core::input::{Button, Held, Key};
+use auto_clicker_core::recording::{Heard, KeyInput};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP,
+    RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_LEFT_BUTTON_UP, RI_MOUSE_MIDDLE_BUTTON_DOWN,
+    RI_MOUSE_MIDDLE_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_UP,
+    RI_MOUSE_WHEEL,
+};
+
+use super::virtual_key;
+use crate::output::keys::{self, Code};
+use crate::output::received_key;
+use crate::raw_input::{self, Holder, RawMouse};
+use crate::watchdog::Table;
+
+/// Where what a recording heard goes, with the recording's id: to the
+/// runtime's reader, or a test.
+pub type RecordSink = Arc<dyn Fn(u64, Recorded) + Send + Sync>;
+
+/// What the thread says of a recording.
+pub enum Recorded {
+    Heard(Heard),
+    /// Raw input could not be registered for it: it records nothing.
+    Lost(Unavailable),
+}
+
+/// A turn of one wheel notch, in the units raw input reports.
+const WHEEL_DELTA: i32 = 120;
+
+/// Each button: its down and up flags in a raw mouse event, as output
+/// sends them (X buttons 1 and 2 are back and forward), and its virtual
+/// key. In this order, each event's transitions are heard.
+const BUTTONS: [(u32, u32, Button, u16); 5] = [
+    (
+        RI_MOUSE_LEFT_BUTTON_DOWN,
+        RI_MOUSE_LEFT_BUTTON_UP,
+        Button::Left,
+        VK_LBUTTON,
+    ),
+    (
+        RI_MOUSE_RIGHT_BUTTON_DOWN,
+        RI_MOUSE_RIGHT_BUTTON_UP,
+        Button::Right,
+        VK_RBUTTON,
+    ),
+    (
+        RI_MOUSE_MIDDLE_BUTTON_DOWN,
+        RI_MOUSE_MIDDLE_BUTTON_UP,
+        Button::Middle,
+        VK_MBUTTON,
+    ),
+    (
+        RI_MOUSE_BUTTON_4_DOWN,
+        RI_MOUSE_BUTTON_4_UP,
+        Button::Side,
+        VK_XBUTTON1,
+    ),
+    (
+        RI_MOUSE_BUTTON_5_DOWN,
+        RI_MOUSE_BUTTON_5_UP,
+        Button::Extra,
+        VK_XBUTTON2,
+    ),
+];
+
+/// The recording this thread reads for, while raw input is registered for
+/// it; dropping it lets go of the registration.
+pub(super) struct Recording {
+    pub(super) id: u64,
+    sink: RecordSink,
+    /// The wheel's turn short of a whole notch.
+    rest: i32,
+}
+
+impl Recording {
+    /// Reads raw input for recording `id` from now on, sent to `window`;
+    /// what the user holds comes first ([`Recording::held`]). When Windows
+    /// refuses, says so instead, and reads nothing.
+    pub(super) fn start(id: u64, sink: RecordSink, window: HWND) -> Option<Recording> {
+        if let Err(err) = raw_input::claim(Holder::Recording, window) {
+            let why = format!("raw input refused the mouse and keyboard: {err}");
+            sink(id, Recorded::Lost(Unavailable::ReadFailed(why.into())));
+            return None;
+        }
+        Some(Recording { id, sink, rest: 0 })
+    }
+
+    /// Its id and where what it heard goes, to send once the thread's
+    /// state is let go of.
+    pub(super) fn sender(&self) -> (u64, RecordSink) {
+        (self.id, Arc::clone(&self.sink))
+    }
+
+    /// What a mouse event of the user's says: its motion first, then its
+    /// buttons, then its wheel's whole notches.
+    pub(super) fn mouse(&mut self, mouse: &RawMouse) -> Vec<Heard> {
+        let mut heard = Vec::new();
+        if let Some((dx, dy)) = mouse.motion.filter(|&moved| moved != (0, 0)) {
+            heard.push(Heard::Motion { dx, dy });
+        }
+        let flags = u32::from(mouse.buttons);
+        heard.extend(buttons(flags));
+        if flags & RI_MOUSE_WHEEL != 0 {
+            heard.extend(self.turn(mouse.wheel));
+        }
+        heard
+    }
+
+    /// The whole notches a turn of the wheel by `by` makes, with what was
+    /// left of the last; what falls short is kept for the next.
+    fn turn(&mut self, by: i16) -> Option<Heard> {
+        let turned = self.rest.saturating_add(i32::from(by));
+        let notches = turned / WHEEL_DELTA;
+        self.rest = turned % WHEEL_DELTA;
+        (notches != 0).then_some(Heard::Wheel(notches))
+    }
+
+    /// What the user holds now: at the start, and after a reset.
+    pub(super) fn held(own: &Table) -> Heard {
+        Heard::Held(held(own))
+    }
+}
+
+impl Drop for Recording {
+    fn drop(&mut self) {
+        raw_input::release(Holder::Recording);
+    }
+}
+
+/// The buttons' transitions a raw mouse event's `flags` report, in
+/// [`BUTTONS`]' order, each one's press before its release.
+fn buttons(flags: u32) -> impl Iterator<Item = Heard> {
+    BUTTONS.into_iter().flat_map(move |(down, up, button, _)| {
+        let press = (flags & down != 0).then(|| Heard::Key(KeyInput::press(button.code())));
+        let release = (flags & up != 0).then(|| Heard::Key(KeyInput::release(button.code())));
+        press.into_iter().chain(release)
+    })
+}
+
+/// The codes of every key and button the user holds, as the system's key
+/// state says: never one the program holds (the watchdog's table). Only
+/// keys raw input reads back as themselves count (not Zenkaku/Hankaku,
+/// which comes as F24). One that shares its virtual key with another
+/// (Enter and keypad Enter) is left out, since the state cannot say which
+/// is down; it records from its next press, and a reset releases it.
+fn held(own: &Table) -> Vec<u16> {
+    let keys: Vec<_> = keys::sendable()
+        .filter(|&key| read_back(key))
+        .filter_map(|key| Some((key, virtual_key(key)?)))
+        .collect();
+    let mut sharing: BTreeMap<u16, usize> = BTreeMap::new();
+    for &(_, vk) in &keys {
+        let count = sharing.entry(vk).or_default();
+        *count = count.saturating_add(1);
+    }
+    let alone = |vk: u16| sharing.get(&vk) == Some(&1);
+    let keys = keys
+        .iter()
+        .filter(|&&(key, vk)| alone(vk) && down(vk) && !own.owes(Held::Key(key)))
+        .map(|&(key, _)| key.code());
+    let buttons = BUTTONS
+        .iter()
+        .filter(|&&(_, _, button, vk)| down(vk) && !own.owes(Held::Button(button)))
+        .map(|&(_, _, button, _)| button.code());
+    keys.chain(buttons).collect()
+}
+
+/// Whether raw input reports `key` as itself.
+fn read_back(key: Key) -> bool {
+    match keys::code(key) {
+        Some(Code::Scan { scan, extended }) => received_key(scan, extended, 0) == Some(key),
+        Some(Code::Virtual(_)) => true,
+        None => false,
+    }
+}
+
+/// Whether the key state says `vk` is down. Asked before the table: the
+/// program marks a key before it presses it.
+#[allow(unsafe_code)]
+fn down(vk: u16) -> bool {
+    // SAFETY: plain call. The high bit says the key is down.
+    unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
+}
+
+#[cfg(test)]
+mod tests;

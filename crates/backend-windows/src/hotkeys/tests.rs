@@ -11,20 +11,20 @@
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::UI::Input::GetRegisteredRawInputDevices;
+use windows_sys::Win32::UI::Input::{GetRegisteredRawInputDevices, RAWINPUTDEVICE};
 
 use super::*;
 use crate::message_thread::tests::{ARRIVAL, JOIN, started};
 
 /// One test at a time: what they register is shared.
-static TURN: Mutex<()> = Mutex::new(());
+pub(super) static TURN: Mutex<()> = Mutex::new(());
 
 fn binding(text: &str) -> Binding {
     Binding::parse(text).unwrap()
 }
 
 /// Bindings nothing else on a test machine holds.
-fn rare() -> Bindings {
+pub(super) fn rare() -> Bindings {
     Bindings {
         toggle_clicking: binding("Ctrl+Alt+Shift+F21"),
         toggle_recording: binding("Ctrl+Alt+Shift+F22"),
@@ -33,12 +33,12 @@ fn rare() -> Bindings {
 }
 
 /// A table of this process alone: the program holds nothing.
-fn own() -> Arc<Table> {
+pub(super) fn own() -> Arc<Table> {
     Arc::new(Table::private())
 }
 
 /// A sink whose events arrive on a channel.
-fn sink() -> (Sink, mpsc::Receiver<HotkeyEvent>) {
+pub(super) fn sink() -> (Sink, mpsc::Receiver<HotkeyEvent>) {
     let (events, received) = mpsc::channel();
     let events = Mutex::new(events);
     let sink: Sink = Arc::new(move |event| {
@@ -53,7 +53,7 @@ fn next(received: &mpsc::Receiver<HotkeyEvent>) -> HotkeyEvent {
 
 /// How many kinds of raw input this process reads.
 #[allow(unsafe_code)]
-fn raw_registrations() -> u32 {
+pub(super) fn raw_registrations() -> u32 {
     let mut count = 0u32;
     let size = u32::try_from(size_of::<RAWINPUTDEVICE>()).unwrap();
     // SAFETY: a null buffer asks for the count alone.
@@ -62,7 +62,7 @@ fn raw_registrations() -> u32 {
 }
 
 /// Waits until this process reads `count` kinds of raw input.
-fn reads(count: u32) {
+pub(super) fn reads(count: u32) {
     let deadline = Instant::now() + ARRIVAL;
     while raw_registrations() != count {
         assert!(Instant::now() < deadline, "still {}", raw_registrations());

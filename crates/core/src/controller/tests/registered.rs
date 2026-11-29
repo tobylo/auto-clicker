@@ -218,3 +218,29 @@ async fn a_hotkey_windows_refused_is_a_problem_and_cancels_no_start() {
     })
     .await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_recording_is_read_for_its_hotkey_and_one_that_cannot_be_read_stops_alone() {
+    local(async {
+        let d = registered_daemon(config(Mode::HoldButton), |_| {}).await;
+        d.hotkey(reported()).await;
+        d.record_hotkey().await;
+        assert_eq!(d.activity(), Activity::Recording);
+        // Read for its stop, which a game that turns hotkeys off would
+        // otherwise keep from it.
+        let recording = stopping(&[Action::ToggleRecording]);
+        assert_eq!(d.watched().await, [recording]);
+        let why = Unavailable::ReadFailed("raw input refused".to_owned().into());
+        d.hotkey(HotkeyEvent::RecordingLost(why)).await;
+        assert_eq!(d.activity(), Activity::Idle);
+        assert_eq!(
+            d.notice(),
+            "Recording stopped: hotkeys are unavailable: a keyboard cannot be read: raw input refused. Nothing was recorded, so nothing was saved"
+        );
+        assert_eq!(d.watched().await, [Watching::default()]);
+        // The hotkeys still work.
+        d.record_hotkey().await;
+        assert_eq!(d.activity(), Activity::Recording);
+    })
+    .await;
+}
