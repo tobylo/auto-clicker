@@ -105,8 +105,8 @@ pub fn main() -> ExitCode {
     // The name goes before the message, which waits for the user: a new
     // start meanwhile is not told the daemon is already running. A pass
     // still sending holds the watchdogs' mutex by now, so that start
-    // refuses starts until it is done; one that did not say so in time
-    // may yet send, so the name stays until it has ended.
+    // refuses starts until it is done; one that could not take it, or did
+    // not say in time, may yet send, so the name stays until it has ended.
     let Some(Outlived { pass, name_waits }) = outlived else {
         drop::<Instance>(instance);
         return status;
@@ -350,6 +350,10 @@ fn after_controller(mut pass: Pass, watchdog_ended: bool) -> Option<Outlived> {
         Outliving::Staying => log::line(format_args!(
             "auto-clicker: releases maybe not delivered are sent again before the daemon exits"
         )),
+        Outliving::Unheld => log::line(format_args!(
+            "auto-clicker: releases maybe not delivered are sent again before the daemon exits, \
+             without the watchdogs' mutex; the daemon keeps its name until they are"
+        )),
         Outliving::Silent => log::line(format_args!(
             "auto-clicker: the pass did not say in time whether it stays; the daemon keeps \
              its name until the pass has ended"
@@ -362,10 +366,11 @@ fn after_controller(mut pass: Pass, watchdog_ended: bool) -> Option<Outlived> {
 }
 
 /// Whether the daemon's name must wait for its pass to end: when the pass
-/// did not say in time that it holds the watchdogs' mutex, it may yet send,
-/// and a new start must not run beside it meanwhile.
+/// did not say in time that it holds the watchdogs' mutex, or could not
+/// take it, it may yet send, and a new start must not run beside it
+/// meanwhile.
 fn name_waits_for(said: &Outliving) -> bool {
-    *said == Outliving::Silent
+    matches!(said, Outliving::Unheld | Outliving::Silent)
 }
 
 /// Starts the settings window's keeper on `runtime`, which runs it once the
@@ -492,9 +497,10 @@ mod tests {
     const CHILD: &str = "AUTO_CLICKER_TEST_CHILD";
 
     #[test]
-    fn the_name_waits_for_a_pass_only_when_it_said_nothing_in_time() {
+    fn the_name_waits_for_a_pass_unless_it_holds_the_mutex_or_owes_nothing() {
         assert!(!name_waits_for(&Outliving::Nothing));
         assert!(!name_waits_for(&Outliving::Staying));
+        assert!(name_waits_for(&Outliving::Unheld));
         assert!(name_waits_for(&Outliving::Silent));
     }
 

@@ -219,6 +219,9 @@ fn killing_the_watchdog_behind_an_elevated_window_releases_once_it_leaves_and_ne
         return;
     }
     let home = Home::new("watchdog-killed");
+    // Dropped last: once the watchdog is killed, nothing else would let F13
+    // go should the test fail before the daemon sends it.
+    let _lets_go = LetsF13Go;
     let (daemon, _) = holding_unelevated(&home, "watchdog-killed");
     let pid = daemon.daemon.unwrap();
     // Ended from the elevated window in front, as from Task Manager.
@@ -288,4 +291,16 @@ fn a_release_the_daemon_owes_from_the_lock_screen_is_delivered_after_unlock() {
         home.watchdog_log()
     );
     drop(front);
+}
+
+/// Sends F13 up when dropped, if it still reads down.
+struct LetsF13Go;
+
+impl Drop for LetsF13Go {
+    fn drop(&mut self) {
+        // F13's set-1 scan code.
+        if desktop::is_down(VK_F13) {
+            let _ = desktop::key(0x64, false, false);
+        }
+    }
 }

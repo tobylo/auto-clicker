@@ -96,9 +96,12 @@ impl Also for Waking<'_> {
 pub enum Outliving {
     /// Nothing was owed: the thread has ended.
     Nothing,
-    /// It holds the watchdogs' mutex, or could not take it (logged), and
-    /// sends what is owed until it is delivered or the session ends.
+    /// It holds the watchdogs' mutex, and sends what is owed until it is
+    /// delivered or the session ends.
     Staying,
+    /// It could not take the watchdogs' mutex (logged), and sends what is
+    /// owed all the same: a new start would not see it.
+    Unheld,
     /// It said nothing in time, or had ended.
     Silent,
 }
@@ -270,8 +273,12 @@ fn after_watchdog(table: &Table, say: &mpsc::Sender<Outliving>) {
         return;
     }
     let mut resend = Resend::new(owed.items().iter().copied());
-    let stayed = stay(&mut resend, "auto-clicker", || {
-        let _ = say.send(Outliving::Staying);
+    let stayed = stay(&mut resend, "auto-clicker", |holds| {
+        let _ = say.send(if holds {
+            Outliving::Staying
+        } else {
+            Outliving::Unheld
+        });
     });
     match stayed {
         Stayed::Delivered => log::line(format_args!(

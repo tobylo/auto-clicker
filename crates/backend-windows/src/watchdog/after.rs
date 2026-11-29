@@ -94,22 +94,28 @@ impl Released {
         if self.missed() == 0 {
             return Stayed::Delivered;
         }
-        stay(&mut self.resend, "auto-clicker-watchdog", || {})
+        stay(&mut self.resend, "auto-clicker-watchdog", |holds| {
+            if !holds {
+                log::line(format_args!(
+                    "auto-clicker-watchdog: a new start is not refused meanwhile"
+                ));
+            }
+        })
     }
 }
 
 /// Stays until every release `resend` owes is delivered, or the session
-/// ends: takes the watchdogs' mutex and calls `held` once it holds it or
-/// cannot, then opens the window and passes until done. `who` names the
+/// ends: takes the watchdogs' mutex and calls `held` with whether it holds
+/// it, then opens the window and passes until done. `who` names the
 /// program in its log. Runs on one thread throughout, which owns the
 /// mutex, the window and the hooks: the watchdog's, or a daemon's pass
 /// thread whose watchdog ended (WN06d).
-pub(crate) fn stay(resend: &mut Resend, who: &str, held: impl FnOnce()) -> Stayed {
+pub(crate) fn stay(resend: &mut Resend, who: &str, held: impl FnOnce(bool)) -> Stayed {
     let left = |resend: &Resend| resend.owed();
     let stop = match Stop::new() {
         Ok(stop) => stop,
         Err(err) => {
-            held();
+            held(false);
             return Stayed::Failed(err, left(resend));
         }
     };
@@ -119,12 +125,11 @@ pub(crate) fn stay(resend: &mut Resend, who: &str, held: impl FnOnce()) -> Staye
     let mut mutex = Holding::take()
         .inspect_err(|err| {
             log::line(format_args!(
-                "{who}: the watchdogs' mutex cannot be held ({err}); a new start is not \
-                 refused meanwhile"
+                "{who}: the watchdogs' mutex cannot be held ({err})"
             ));
         })
         .ok();
-    held();
+    held(mutex.is_some());
     let window = Window::open()
         .inspect_err(|err| {
             log::line(format_args!(
