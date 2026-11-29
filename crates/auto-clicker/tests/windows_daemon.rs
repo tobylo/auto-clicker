@@ -55,6 +55,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use auto_clicker_backend_windows::desktop;
 use auto_clicker_core::locale::Language;
 
+#[path = "windows_daemon/on_screen.rs"]
+mod on_screen;
 #[path = "windows_daemon/positions.rs"]
 mod positions;
 #[path = "windows_daemon/resend.rs"]

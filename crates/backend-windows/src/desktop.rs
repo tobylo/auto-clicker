@@ -30,10 +30,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::message::wide;
 
+mod display;
 mod front;
 mod screen;
 mod windows;
 
+pub use display::{DisplayWindow, Under, colour_at, display_windows};
 pub use front::Front;
 pub use screen::{DisplayMode, display_sizes, pointer, screen_size};
 pub use windows::{Window, windows_of};

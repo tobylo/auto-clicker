@@ -50,6 +50,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::hotkeys::{self, Wanted};
 use crate::message::wide;
+use crate::on_screen;
 use crate::screens;
 use crate::session::{self, Heard, SessionState, query};
 use crate::tray::{self, TrayContent, WM_TRAY_REFRESH};
@@ -217,6 +218,8 @@ struct Shared {
     /// The screens as last read: when the window was made, and at each
     /// display change since.
     screens: Mutex<Result<Layout, NoScreens>>,
+    /// The on-screen display's slot.
+    on_screen: on_screen::Shared,
 }
 
 /// A window handle that may cross threads: Windows lets any thread post to
@@ -248,6 +251,7 @@ impl MessageThread {
             tray: Mutex::new(None),
             hotkeys: Mutex::new(Wanted::default()),
             screens: Mutex::new(Err(NoScreens::NotWhole)),
+            on_screen: on_screen::Shared::default(),
         }));
         let (ready, readiness) = mpsc::channel();
         let (finished, done) = mpsc::channel();
@@ -346,6 +350,11 @@ impl Remote {
     /// What the runtime wants of the hotkeys.
     pub(crate) fn hotkeys(&self) -> &Mutex<Wanted> {
         &self.0.hotkeys
+    }
+
+    /// What the on-screen display shares ([`crate::on_screen`]).
+    pub(crate) fn on_screen(&self) -> &on_screen::Shared {
+        &self.0.on_screen
     }
 
     /// The screens as last read ([`crate::screens`]).
@@ -644,6 +653,7 @@ unsafe extern "system" fn window_procedure(
 /// default.
 fn answer(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     let handled = tray::answer(hwnd, message, wparam, lparam)
+        .or_else(|| on_screen::answer(hwnd, message))
         .or_else(|| screens::answer(message))
         .map(Some)
         .or_else(|| hotkeys::answer(hwnd, message, wparam, lparam));
@@ -877,8 +887,10 @@ fn unwatch(hwnd: HWND) {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = None;
             // Content no refresh will take: the next is told the window is
-            // gone. Any `show_tray` that posted finished under this lock.
+            // gone. Any `show_tray` or `show_on_screen` that posted
+            // finished under this lock.
             *shared.0.tray.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            on_screen::forget(shared);
         }
     });
     // SAFETY: no arguments but the exit code.
@@ -889,6 +901,9 @@ fn unwatch(hwnd: HWND) {
 pub(crate) fn destroy(hwnd: HWND) {
     // What Windows sends while it takes the window apart is not news.
     READY.set(false);
+    // The display's windows and hook first: Windows would destroy the
+    // windows it owns, but not the hook.
+    on_screen::end(hwnd);
     // SAFETY: `hwnd` is this thread's window, destroyed on the thread that
     // created it; its `WM_DESTROY` undoes what it registered for.
     unsafe { DestroyWindow(hwnd) };

@@ -23,6 +23,7 @@ mod language;
 mod message;
 mod message_thread;
 mod modifiers;
+mod on_screen;
 mod output;
 mod resend;
 mod run_timer;
