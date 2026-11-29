@@ -74,8 +74,7 @@ impl Holding {
         Ok(Holding { mutex, held })
     }
 
-    /// Whether this watchdog holds it.
-    #[cfg(test)]
+    /// Whether this thread holds it: not while an earlier watchdog does.
     pub(crate) fn held(&self) -> bool {
         self.held
     }

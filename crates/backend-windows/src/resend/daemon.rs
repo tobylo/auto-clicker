@@ -99,8 +99,9 @@ pub enum Outliving {
     /// It holds the watchdogs' mutex, and sends what is owed until it is
     /// delivered or the session ends.
     Staying,
-    /// It could not take the watchdogs' mutex (logged), and sends what is
-    /// owed all the same: a new start would not see it.
+    /// It could not take the watchdogs' mutex (logged), or waits for an
+    /// earlier watchdog to let go of it, and sends what is owed all the
+    /// same: a new start could run beside it.
     Unheld,
     /// It said nothing in time, or had ended.
     Silent,

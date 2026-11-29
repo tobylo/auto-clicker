@@ -94,13 +94,7 @@ impl Released {
         if self.missed() == 0 {
             return Stayed::Delivered;
         }
-        stay(&mut self.resend, "auto-clicker-watchdog", |holds| {
-            if !holds {
-                log::line(format_args!(
-                    "auto-clicker-watchdog: a new start is not refused meanwhile"
-                ));
-            }
-        })
+        stay(&mut self.resend, "auto-clicker-watchdog", |_| {})
     }
 }
 
@@ -125,11 +119,14 @@ pub(crate) fn stay(resend: &mut Resend, who: &str, held: impl FnOnce(bool)) -> S
     let mut mutex = Holding::take()
         .inspect_err(|err| {
             log::line(format_args!(
-                "{who}: the watchdogs' mutex cannot be held ({err})"
+                "{who}: the watchdogs' mutex cannot be held ({err}); a new start may not be \
+                 refused meanwhile"
             ));
         })
         .ok();
-    held(mutex.is_some());
+    // Opened is not held: while an earlier watchdog holds it, a new start
+    // waits on that one, and could take it before this thread does.
+    held(mutex.as_ref().is_some_and(Holding::held));
     let window = Window::open()
         .inspect_err(|err| {
             log::line(format_args!(
