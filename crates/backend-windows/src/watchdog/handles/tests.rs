@@ -29,12 +29,12 @@ fn a_child_inherits_the_table_and_the_watchdog_and_nothing_else() {
         return;
     }
     let section = Section::create().unwrap();
-    section.table().mark(key(17));
+    section.table().press(key(17));
     // Inheritable, but not in the list: the child must not have it. A
     // section with a mark of its own, since the child may hold a handle of
     // its own with the same value.
     let stray = Section::create().unwrap();
-    stray.table().mark(key(99));
+    stray.table().press(key(99));
     let stray_value = stray.raw() as usize;
     let daemon = start_daemon(&std::env::current_exe().unwrap(), &section, |handles| {
         [
@@ -96,7 +96,7 @@ fn the_child_side_of_inheritance() {
     );
     let attached = attach(Handles { table, watchdog }).unwrap();
     assert!(attached.table.owes(key(17)));
-    attached.table.mark(key(30));
+    attached.table.press(key(30));
     // Nothing the daemon starts inherits either: the section's handle is
     // closed, and the watchdog's no longer inheritable.
     assert_eq!(flags(table), None);

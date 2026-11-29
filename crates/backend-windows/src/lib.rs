@@ -44,6 +44,7 @@ pub use message::show_error;
 pub use message_thread::{JoinError, MessageThread, Remote, SessionChange, WindowEvent};
 pub use modifiers::window_message_modifiers;
 pub use output::{MARKER, Output, received_key, window_message_key};
+pub use resend::{Outliving, Pass, Wake};
 pub use session::SessionState;
 pub use tray::{MenuEntry, TrayContent, TrayIcon, icon_side};
 pub use watched::{Desktop, Probe, Watched};

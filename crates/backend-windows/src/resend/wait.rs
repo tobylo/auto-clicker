@@ -30,7 +30,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, WINEVENT_OUTOFCONTEXT, WM_QUIT,
 };
 
-use super::{Cause, Next, Resend, Via};
+use super::{Cause, Ledger, Next, Resend, Via};
 use crate::watched::Probe;
 
 thread_local! {
@@ -122,8 +122,8 @@ pub trait Also {
 /// Sends `resend`'s releases through `via` until every one is delivered or
 /// `stop` is set. The hooks are on for as long as it runs. Must run on a
 /// thread that may own hooks and windows, and on that thread only.
-pub fn send_until_delivered<O: InputBackend, P: Probe>(
-    resend: &mut Resend,
+pub fn send_until_delivered<L: Ledger, O: InputBackend, P: Probe>(
+    resend: &mut Resend<L>,
     via: &mut Via<O, P>,
     stop: &Stop,
     mut also: Option<&mut dyn Also>,

@@ -11,7 +11,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use auto_clicker_backend_windows::watchdog::Table;
-use auto_clicker_backend_windows::{Remote, Sink, Watched, foreground_takes_input};
+use auto_clicker_backend_windows::{Remote, Sink, Wake, Watched, foreground_takes_input};
 use auto_clicker_core::controller::{
     HotkeyReader, InputLifetime, OpenInput, Platform, ReadInput, ReaderCommand,
 };
@@ -26,16 +26,19 @@ pub struct Windows {
     started: Instant,
     /// The table shared with the watchdog.
     table: Arc<Table>,
+    /// What wakes the pass that sends owed releases again.
+    wake: Arc<Wake>,
     /// The message thread, which registers the hotkeys; set once it runs,
     /// before the controller does.
     thread: Arc<OnceLock<Remote>>,
 }
 
 impl Windows {
-    pub fn new(table: Table, thread: Arc<OnceLock<Remote>>) -> Windows {
+    pub fn new(table: Arc<Table>, wake: Arc<Wake>, thread: Arc<OnceLock<Remote>>) -> Windows {
         Windows {
             started: Instant::now(),
-            table: Arc::new(table),
+            table,
+            wake,
             thread,
         }
     }
@@ -48,8 +51,8 @@ impl Platform for Windows {
     const LIFETIME: InputLifetime = InputLifetime::PerRun;
 
     fn open_input(&mut self) -> OpenInput<Watched> {
-        let table = Arc::clone(&self.table);
-        Box::pin(async move { Ok(Watched::open(table)) })
+        let (table, wake) = (Arc::clone(&self.table), Arc::clone(&self.wake));
+        Box::pin(async move { Ok(Watched::open(table, wake)) })
     }
 
     /// Windows delivers the hotkeys, and the program's own key presses

@@ -348,6 +348,32 @@ fn a_daemon_that_found_an_earlier_watchdog_says_so_from_its_first_word() {
 }
 
 #[test]
+fn an_unlock_or_a_reconnect_wakes_the_pass_and_nothing_else_does() {
+    let (mut notices, mut inbox, _released) = notices();
+    let woken = Arc::new(AtomicBool::new(false));
+    let wake = Arc::clone(&woken);
+    notices.wake_pass_with(move || wake.store(true, Ordering::Release));
+    let events = [
+        (WindowEvent::SessionRead(Ok(UNLOCKED)), false),
+        (lock(), false),
+        (unlock(), true),
+        (disconnect(), false),
+        (connect(), true),
+        (WindowEvent::Resume, false),
+        (WindowEvent::Display(true), false),
+        (WindowEvent::EarlierWatchdogDone, false),
+        (WindowEvent::Other(0x7e), false),
+    ];
+    for (event, wakes) in events {
+        let name = format!("{event:?}");
+        notices.handle(event);
+        assert_eq!(woken.swap(false, Ordering::AcqRel), wakes, "{name}");
+    }
+    // The controller is told of the session as before.
+    assert!(!drained(&mut inbox).is_empty());
+}
+
+#[test]
 fn a_change_of_the_screens_tells_the_controller_and_nothing_else() {
     let (mut notices, mut inbox, _released) = notices();
     notices.handle(WindowEvent::ScreensChanged);

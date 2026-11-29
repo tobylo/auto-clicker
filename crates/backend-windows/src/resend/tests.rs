@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 
 use auto_clicker_core::input::fake::{Call, FakeBackend};
-use auto_clicker_core::input::{Button, Key};
+use auto_clicker_core::input::{AbsolutePosition, Button, InputError, Key, RunTimer, TokioTimer};
 
 use super::*;
 use crate::delivery::Context;
@@ -201,4 +201,126 @@ fn the_timed_tries_end_however_late_they_are_counted() {
     assert_eq!(next_try(u32::MAX, Instant::now()), None);
     let now = Instant::now();
     assert_eq!(next_try(4, now), Some(now + ms(1600)));
+}
+
+/// Output over the daemon's table that, as it sends W's release, has a run
+/// press W again: a press between the pass's claim and its settle.
+struct PressedMeanwhile {
+    table: Arc<Table>,
+    sent: Vec<Call>,
+}
+
+impl InputBackend for PressedMeanwhile {
+    fn button(&mut self, button: Button, state: PressState) -> Result<(), InputError> {
+        self.sent.push(Call::Button(button, state));
+        Ok(())
+    }
+    fn key(&mut self, key: Key, state: PressState) -> Result<(), InputError> {
+        self.sent.push(Call::Key(key, state));
+        if key == w() {
+            self.table.press(Held::Key(key));
+        }
+        Ok(())
+    }
+    fn move_relative(&mut self, _: i32, _: i32) -> Result<(), InputError> {
+        Ok(())
+    }
+    fn move_absolute(&mut self, _: AbsolutePosition) -> Result<(), InputError> {
+        Ok(())
+    }
+    fn scroll(&mut self, _: i32) -> Result<(), InputError> {
+        Ok(())
+    }
+    fn run_timer(&mut self) -> Result<Box<dyn RunTimer>, InputError> {
+        Ok(Box::new(TokioTimer::default()))
+    }
+}
+
+/// The daemon's table with each of `items` owed: pressed by a run, its
+/// release missed.
+fn owing(items: &[Held]) -> Arc<Table> {
+    let table = Arc::new(Table::private());
+    for &item in items {
+        table.press(item);
+        assert!(table.missed(item));
+    }
+    table
+}
+
+#[test]
+fn a_press_between_the_claim_and_the_settle_wins_and_the_pass_lets_go() {
+    let table = owing(&[Held::Key(w())]);
+    let mut resend = Resend::over(Arc::clone(&table));
+    let mut via = Via {
+        output: PressedMeanwhile {
+            table: Arc::clone(&table),
+            sent: Vec::new(),
+        },
+        probe: Script::always(OPEN),
+    };
+    // Even judged not delivered, it is not put back as owed.
+    for context in [OPEN, ELEVATED] {
+        via.probe = Script {
+            next: [OPEN, context].into(),
+            then: OPEN,
+        };
+        if context == ELEVATED {
+            table.delivered(Held::Key(w()));
+            table.press(Held::Key(w()));
+            assert!(table.missed(Held::Key(w())));
+        }
+        let next = resend.pass(Cause::Event, Instant::now(), &mut via);
+        assert_eq!(next, Next::Done, "{context:?}");
+        assert_eq!(resend.owed(), 0);
+        // The run holds it: a non-zero cell the pass does not owe.
+        assert!(table.owes(Held::Key(w())) && table.owed().is_empty());
+    }
+    assert_eq!(via.output.sent, [Call::Key(w(), PressState::Up); 2]);
+    // A later pass leaves the run's hold alone.
+    let next = resend.pass(Cause::Event, Instant::now(), &mut via);
+    assert_eq!(next, Next::Done);
+    assert_eq!(via.output.sent.len(), 2);
+}
+
+#[test]
+fn the_pass_sends_only_what_the_table_owes_now() {
+    let table = owing(&[Held::Key(w()), Held::Button(Button::Left)]);
+    // A run pressed W again before the pass: it holds W, and only the
+    // button is still owed.
+    table.press(Held::Key(w()));
+    let mut resend = Resend::over(Arc::clone(&table));
+    let (output, log) = FakeBackend::new();
+    let mut via = Via {
+        output,
+        probe: Script::always(ELEVATED),
+    };
+    assert_eq!(
+        resend.pass(Cause::Event, Instant::now(), &mut via),
+        Next::Events
+    );
+    assert_eq!(resend.owed(), 1);
+    // W is missed again, and the user's window is back: both go, and the
+    // run's held key is never sent up by the pass.
+    assert!(table.missed(Held::Key(w())));
+    via.probe = Script::always(OPEN);
+    assert_eq!(
+        resend.pass(Cause::Event, Instant::now(), &mut via),
+        Next::Done
+    );
+    // What was still owed goes first, then what is newly owed.
+    assert_eq!(
+        log.calls(),
+        [
+            Call::Button(Button::Left, PressState::Up),
+            Call::Key(w(), PressState::Up)
+        ]
+    );
+    assert_eq!(table.copy(), [0; crate::watchdog::TABLE_LEN]);
+    // Held by a run, never claimed: nothing is sent.
+    table.press(Held::Key(w()));
+    assert_eq!(
+        resend.pass(Cause::Event, Instant::now(), &mut via),
+        Next::Done
+    );
+    assert_eq!(log.calls().len(), 2);
 }
