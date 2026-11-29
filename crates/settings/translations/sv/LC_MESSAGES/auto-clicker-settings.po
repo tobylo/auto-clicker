@@ -650,6 +650,9 @@ msgstr "Uppspelningen stoppades: skärmlayouten är inte längre känd"
 msgid "Recording stopped: {}"
 msgstr "Inspelningen stoppades: {}"
 
+msgid "Recording stopped: the keyboard and mouse cannot be read: {}"
+msgstr "Inspelningen stoppades: tangentbordet och musen kan inte läsas: {}"
+
 msgid "Recording stopped: it reached the largest size a recording may have"
 msgstr "Inspelningen stoppades: den nådde den största storlek en inspelning får ha"
 

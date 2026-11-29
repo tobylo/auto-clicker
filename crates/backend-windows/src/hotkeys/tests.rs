@@ -365,3 +365,71 @@ fn a_key_the_layouts_disagree_on_moves() {
     // The function keys are the same key on every layout.
     assert_eq!(not_yet(binding("Ctrl+Shift+F7")), None);
 }
+
+/// A key the recording heard, sent nowhere.
+fn heard_key(code: u16, pressed: bool) -> Sent {
+    let nowhere: RecordSink = Arc::new(|_, _| {});
+    Sent::Heard(nowhere, 1, Heard::Key(KeyInput::new(code, pressed)))
+}
+
+fn down(codes: &[u16]) -> impl Iterator<Item = Sent> + '_ {
+    codes.iter().map(|&code| heard_key(code, true))
+}
+
+fn up(codes: &[u16]) -> impl Iterator<Item = Sent> + '_ {
+    codes.iter().map(|&code| heard_key(code, false))
+}
+
+/// `sent` as `(code, pressed, fired)`.
+fn keys_of(sent: &[Sent]) -> Vec<(u16, bool, bool)> {
+    sent.iter()
+        .map(|one| match one {
+            Sent::Heard(_, _, Heard::Key(input)) => {
+                (input.code, input.pressed, input.fired.is_some())
+            }
+            _ => panic!("not a key"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_fired_press_goes_where_it_went_down_among_what_was_drained() {
+    const CTRL: u16 = 29;
+    const ALT: u16 = 56;
+    const SHIFT: u16 = 42;
+    let binding = rare().toggle_recording;
+    let f22 = binding.key().code();
+    let firing = || {
+        let nowhere: RecordSink = Arc::new(|_, _| {});
+        let press = KeyInput::press(f22).firing(Action::ToggleRecording);
+        Sent::Heard(nowhere, 1, Heard::Key(press))
+    };
+    let chord = [CTRL, ALT, SHIFT];
+    // An earlier tap's releases, then this one's presses and releases.
+    let mut sent: Vec<Sent> = down(&chord)
+        .chain(up(&chord))
+        .chain(down(&chord))
+        .chain(up(&[f22, SHIFT, ALT, CTRL]))
+        .collect();
+    place(&mut sent, firing(), binding);
+    let placed = keys_of(&sent);
+    assert_eq!(placed[9], (f22, true, true), "{placed:?}");
+    assert_eq!(placed[10], (f22, false, false), "{placed:?}");
+    // Nothing came up yet: last.
+    let mut sent: Vec<Sent> = down(&chord).collect();
+    place(&mut sent, firing(), binding);
+    assert_eq!(keys_of(&sent)[3], (f22, true, true));
+    // Its key repeating while the thread was busy: the first repeat is it.
+    let mut sent: Vec<Sent> = down(&chord).chain(down(&[f22, f22])).collect();
+    place(&mut sent, firing(), binding);
+    let placed = keys_of(&sent);
+    assert_eq!(
+        placed[3..],
+        [(f22, true, true), (f22, true, false)],
+        "{placed:?}"
+    );
+    // Nothing drained.
+    let mut sent = Vec::new();
+    place(&mut sent, firing(), binding);
+    assert_eq!(keys_of(&sent), [(f22, true, true)]);
+}

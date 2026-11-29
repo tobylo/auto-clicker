@@ -368,6 +368,15 @@ impl Recorder {
         }
     }
 
+    /// Whether `device` holds the key or button with `code`, as recorded.
+    pub fn holds(&self, device: DeviceId, code: u16) -> bool {
+        codes::recordable(code).is_some_and(|item| {
+            self.devices
+                .get(&device)
+                .is_some_and(|held| held.contains(&item))
+        })
+    }
+
     /// The reader has read what every device held at the start: devices
     /// read from now on were not part of the start hotkey.
     pub fn start_read(&mut self) {

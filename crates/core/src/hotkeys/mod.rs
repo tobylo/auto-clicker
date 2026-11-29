@@ -120,7 +120,7 @@ pub enum HotkeyEvent {
     Captured(Captured),
     /// The input the recording that runs reads can no longer be read, while
     /// the hotkeys still work: the recording stops with this reason.
-    RecordingLost(Unavailable),
+    RecordingLost(Quoted),
     /// The desktop's shortcut settings were opened (`Ok`), or why not, for
     /// the command with this operation number.
     Configured {

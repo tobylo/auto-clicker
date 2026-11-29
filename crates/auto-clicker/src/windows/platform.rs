@@ -202,9 +202,7 @@ fn follow(hotkeys: &HotkeyReading, feed: &RecordingFeed, record: &RecordSink, se
         && starts
     {
         let why = format!("the message thread refused the recording: {err}");
-        send.send(HotkeyEvent::RecordingLost(Unavailable::ReadFailed(
-            why.into(),
-        )));
+        send.send(HotkeyEvent::RecordingLost(why.into()));
     }
 }
 

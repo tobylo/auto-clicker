@@ -733,7 +733,7 @@ impl<P: Platform> Controller<P> {
             HotkeyEvent::Status(status) => self.hotkey_status_changed(status),
             HotkeyEvent::Triggers(triggers) => self.triggers_changed(triggers),
             HotkeyEvent::Captured(captured) => self.captured(captured),
-            HotkeyEvent::RecordingLost(why) => self.input_lost(&why),
+            HotkeyEvent::RecordingLost(why) => self.stop_recording(Some(Stop::InputLost(why))),
             HotkeyEvent::Configured { operation, result } => self.configured(operation, result),
         }
     }

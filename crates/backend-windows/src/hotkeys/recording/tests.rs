@@ -107,7 +107,9 @@ fn shown(got: &Got) -> String {
         Got::Heard(id, Heard::Key(input)) => format!("{id}: {input:?}"),
         Got::Heard(id, Heard::Motion { dx, dy }) => format!("{id}: motion {dx} {dy}"),
         Got::Heard(id, Heard::Wheel(notches)) => format!("{id}: wheel {notches}"),
-        Got::Heard(id, Heard::Held(held)) => format!("{id}: held {held:?}"),
+        Got::Heard(id, Heard::Held(held)) => {
+            format!("{id}: held {:?}, unsure {:?}", held.down, held.unsure)
+        }
         Got::Lost(id) => format!("{id}: lost"),
     }
 }
@@ -365,6 +367,15 @@ fn a_recording_hears_the_users_input_and_never_the_programs() {
         mouse_input(MOUSEEVENTF_MOVE, 7, By::Program),
         mouse_input(MOUSEEVENTF_WHEEL, 120, By::Program),
     ]);
+    // And as the program sends them: a key and a click at the pointer, on
+    // the test's own window.
+    let mut output = crate::output::Output::open();
+    let f24_key = Key::from_name("f24").unwrap();
+    output.press_key(f24_key).unwrap();
+    output.release_key(f24_key).unwrap();
+    output.press_button(Button::Left).unwrap();
+    output.release_button(Button::Left).unwrap();
+    drop(output);
     // Another program's input counts as the user's.
     send(&f24_tap(By::Another));
     send(&[
@@ -504,7 +515,7 @@ fn what_the_user_holds_is_read_at_the_start_and_again_after_a_device_goes() {
     reading.record(Some(4));
     let at_start = until(&reading.got, is_held);
     let held_at = |all: &[Got]| match all.last() {
-        Some(Got::Heard(4, Heard::Held(held))) => held.clone(),
+        Some(Got::Heard(4, Heard::Held(held))) => held.down.clone(),
         _ => panic!("no held state"),
     };
     assert!(held_at(&at_start).contains(&f24));

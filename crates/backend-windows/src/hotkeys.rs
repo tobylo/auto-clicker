@@ -498,36 +498,43 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     ) {
         let press = fired.remove(at);
         if let Some(action) = press.firing() {
-            let place = pressed_at(&sent, &chord(bindings.binding(action)));
-            sent.insert(place, press);
+            place(&mut sent, press, bindings.binding(action));
         }
     }
     sent.extend(fired);
     deliver(sent);
 }
 
-/// The codes of `binding`'s key and modifiers, left and right.
-fn chord(binding: Binding) -> Vec<u16> {
-    let mut codes: Vec<u16> = binding
+/// Puts `press`, the press that fired `binding`, where in `sent` it went
+/// down: after the last press of one of its modifiers, before the first
+/// release of a key of its chord after that. Windows never shows the
+/// press itself in raw input, so a raw press of its key there is that key
+/// repeating while the thread was busy: the first one gives way to it.
+fn place(sent: &mut Vec<Sent>, press: Sent, binding: Binding) {
+    let modifiers: Vec<u16> = binding
         .modifiers()
         .iter()
         .flat_map(Modifier::codes)
         .collect();
-    codes.push(binding.key().code());
-    codes
-}
-
-/// Where in `sent` a press of the chord of `codes` went down: after the
-/// last press of one of them, before the first release after it.
-fn pressed_at(sent: &[Sent], codes: &[u16]) -> usize {
+    let key = [binding.key().code()];
+    let mut chord = modifiers.clone();
+    chord.extend(key);
     let from = sent
         .iter()
-        .rposition(|one| one.moves(codes, true))
+        .rposition(|one| one.moves(&modifiers, true))
         .map_or(0, |last| last.saturating_add(1));
-    sent.iter()
-        .skip(from)
-        .position(|one| one.moves(codes, false))
-        .map_or(sent.len(), |first| from.saturating_add(first))
+    let after = |wanted: &dyn Fn(&Sent) -> bool| {
+        sent.iter()
+            .skip(from)
+            .position(wanted)
+            .map(|found| from.saturating_add(found))
+    };
+    if let Some(repeat) = after(&|one| one.moves(&key, true)) {
+        sent[repeat] = press;
+        return;
+    }
+    let at = after(&|one| one.moves(&chord, false)).unwrap_or(sent.len());
+    sent.insert(at, press);
 }
 
 /// A `WM_INPUT`; the window procedure leaves it to `DefWindowProc` after.

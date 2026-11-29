@@ -175,7 +175,12 @@ impl RecordingFeed {
             Heard::Motion { dx, dy } => self.motion_read(time, dx, dy),
             Heard::Wheel(notches) => self.with(|recorder| recorder.wheel(time, notches)),
             Heard::Held(held) => self.with(|recorder| {
-                recorder.resync(device, |code| held.contains(&code), time);
+                // What the state cannot tell keeps what was heard of it.
+                let kept: Vec<u16> = (held.unsure.iter().copied())
+                    .filter(|&code| recorder.holds(device, code))
+                    .collect();
+                let holds = |code| held.down.contains(&code) || kept.contains(&code);
+                recorder.resync(device, holds, time);
                 // Read once at the start, and again after a reset: either
                 // way every device has been read.
                 recorder.start_read();
@@ -212,10 +217,20 @@ pub enum Heard {
     Motion { dx: i32, dy: i32 },
     /// Whole wheel notches; positive scrolls up.
     Wheel(i32),
-    /// The codes of every key and button held now, as the system's key
-    /// state says: at the start, and again whenever what was heard may
-    /// have missed a change.
-    Held(Vec<u16>),
+    /// What is held now, as the system's key state says: at the start,
+    /// and again whenever what was heard may have missed a change.
+    Held(HeldNow),
+}
+
+/// The keys and buttons held now, by their codes.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct HeldNow {
+    /// Held.
+    pub down: Vec<u16>,
+    /// Held or not: the state says only that one of the keys that share
+    /// a virtual key is down (Home or keypad 7). Each stays as it was
+    /// heard, so a reset neither presses nor releases it.
+    pub unsure: Vec<u16>,
 }
 
 #[cfg(test)]
@@ -305,6 +320,10 @@ mod tests {
         );
     }
 
+    fn held_now(down: Vec<u16>, unsure: Vec<u16>) -> HeldNow {
+        HeldNow { down, unsure }
+    }
+
     /// Heard `millis` ms in, for the recording `recording` names.
     fn at(recording: u64, millis: u64) -> Stamp {
         Stamp {
@@ -335,13 +354,17 @@ mod tests {
         feed.heard(device, at(first, 2), Heard::Wheel(5));
         // What is held at the start is pressed then, and the reader has
         // read every device.
-        feed.heard(device, at(second, 3), Heard::Held(vec![w]));
+        feed.heard(
+            device,
+            at(second, 3),
+            Heard::Held(held_now(vec![w], Vec::new())),
+        );
         feed.heard(device, at(second, 4), Heard::Motion { dx: 2, dy: -1 });
         feed.heard(device, at(second, 5), Heard::Key(KeyInput::press(left)));
         feed.heard(device, at(second, 6), Heard::Key(KeyInput::release(left)));
         feed.heard(device, at(second, 7), Heard::Wheel(-2));
         // A reset that finds W up releases it.
-        feed.heard(device, at(second, 8), Heard::Held(Vec::new()));
+        feed.heard(device, at(second, 8), Heard::Held(HeldNow::default()));
         let recording = slot
             .take()
             .unwrap()
@@ -383,7 +406,11 @@ mod tests {
         ));
         let mut held: Vec<u16> = chord.modifiers().iter().flat_map(|m| m.codes()).collect();
         held.push(chord.key().code());
-        feed.heard(device, at(feed.generation(), 1), Heard::Held(held.clone()));
+        feed.heard(
+            device,
+            at(feed.generation(), 1),
+            Heard::Held(held_now(held.clone(), Vec::new())),
+        );
         // Their releases are dropped with them.
         for &code in &held {
             let stamp = at(feed.generation(), 2);
@@ -391,6 +418,50 @@ mod tests {
         }
         let recording = slot.take().unwrap().finish(Ending::At(ms(3))).unwrap();
         assert!(recording.is_none(), "kept some of the start hotkey");
+    }
+
+    #[test]
+    fn a_key_the_state_cannot_tell_apart_stays_as_it_was_heard() {
+        use crate::input::{Held, Key};
+        use crate::recording::Change;
+        let device = DeviceId(0);
+        let code = |name| Key::from_name(name).unwrap().code();
+        let (home, kp7) = (code("home"), code("kp7"));
+        let slot = RecordingSlot::new();
+        let feed = slot.feed();
+        slot.start(recorder());
+        let now = feed.generation();
+        // Unsure at the start: neither is pressed.
+        feed.heard(
+            device,
+            at(now, 1),
+            Heard::Held(held_now(Vec::new(), vec![home, kp7])),
+        );
+        feed.heard(device, at(now, 2), Heard::Key(KeyInput::press(home)));
+        // A reset that cannot tell them apart keeps Home down, and KP7 up.
+        feed.heard(
+            device,
+            at(now, 3),
+            Heard::Held(held_now(Vec::new(), vec![home, kp7])),
+        );
+        // Their key up: both are up.
+        feed.heard(device, at(now, 4), Heard::Held(HeldNow::default()));
+        let recording = slot
+            .take()
+            .unwrap()
+            .finish(Ending::At(Duration::from_millis(5)));
+        let changes: Vec<(u64, Change)> = recording
+            .unwrap()
+            .unwrap()
+            .events()
+            .iter()
+            .map(|event| (event.at / 1000, event.change))
+            .collect();
+        let home = Held::Key(Key::new(home).unwrap());
+        assert_eq!(
+            changes,
+            [(2, Change::Press(home)), (4, Change::Release(home))]
+        );
     }
 
     #[tokio::test(start_paused = true)]

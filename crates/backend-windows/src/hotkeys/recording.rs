@@ -12,9 +12,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use auto_clicker_core::hotkeys::Unavailable;
 use auto_clicker_core::input::{Button, Held, Key};
-use auto_clicker_core::recording::{Heard, KeyInput};
+use auto_clicker_core::message::Quoted;
+use auto_clicker_core::recording::{Heard, HeldNow, KeyInput};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
@@ -40,7 +40,7 @@ pub type RecordSink = Arc<dyn Fn(u64, Recorded) + Send + Sync>;
 pub enum Recorded {
     Heard(Heard),
     /// Raw input could not be registered for it: it records nothing.
-    Lost(Unavailable),
+    Lost(Quoted),
 }
 
 /// A turn of one wheel notch, in the units raw input reports.
@@ -98,7 +98,7 @@ impl Recording {
     pub(super) fn start(id: u64, sink: RecordSink, window: HWND) -> Option<Recording> {
         if let Err(err) = raw_input::claim(Holder::Recording, window) {
             let why = format!("raw input refused the mouse and keyboard: {err}");
-            sink(id, Recorded::Lost(Unavailable::ReadFailed(why.into())));
+            sink(id, Recorded::Lost(why.into()));
             return None;
         }
         Some(Recording { id, sink, rest: 0 })
@@ -160,9 +160,11 @@ fn buttons(flags: u32) -> impl Iterator<Item = Heard> {
 /// state says: never one the program holds (the watchdog's table). Only
 /// keys raw input reads back as themselves count (not Zenkaku/Hankaku,
 /// which comes as F24). One that shares its virtual key with another
-/// (Enter and keypad Enter) is left out, since the state cannot say which
-/// is down; it records from its next press, and a reset releases it.
-fn held(own: &Table) -> Vec<u16> {
+/// (Enter and keypad Enter; Home, End, the arrows, Page Up and Down,
+/// Insert and Delete and their keypad keys) is unsure while that virtual
+/// key is down, since the state cannot say which is: the recorder keeps
+/// what it heard of it.
+fn held(own: &Table) -> HeldNow {
     let keys: Vec<_> = keys::sendable()
         .filter(|&key| read_back(key))
         .filter_map(|key| Some((key, virtual_key(key)?)))
@@ -173,15 +175,22 @@ fn held(own: &Table) -> Vec<u16> {
         *count = count.saturating_add(1);
     }
     let alone = |vk: u16| sharing.get(&vk) == Some(&1);
-    let keys = keys
+    let (sure, unsure): (Vec<_>, Vec<_>) = keys
         .iter()
-        .filter(|&&(key, vk)| alone(vk) && down(vk) && !own.owes(Held::Key(key)))
-        .map(|&(key, _)| key.code());
+        .filter(|&&(key, vk)| down(vk) && !own.owes(Held::Key(key)))
+        .partition(|&&(_, vk)| alone(vk));
     let buttons = BUTTONS
         .iter()
         .filter(|&&(_, _, button, vk)| down(vk) && !own.owes(Held::Button(button)))
         .map(|&(_, _, button, _)| button.code());
-    keys.chain(buttons).collect()
+    HeldNow {
+        down: sure
+            .iter()
+            .map(|(key, _)| key.code())
+            .chain(buttons)
+            .collect(),
+        unsure: unsure.iter().map(|(key, _)| key.code()).collect(),
+    }
 }
 
 /// Whether raw input reports `key` as itself.

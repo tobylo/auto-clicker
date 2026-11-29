@@ -357,6 +357,10 @@ fn stops_read_as_before() {
             Stop::Limit { minutes: 60 },
             "Recording stopped at its 60-minute limit",
         ),
+        (
+            Stop::InputLost(Quoted::new("refused")),
+            "Recording stopped: the keyboard and mouse cannot be read: refused",
+        ),
     ]);
 }
 

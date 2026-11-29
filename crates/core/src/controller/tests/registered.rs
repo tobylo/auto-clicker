@@ -230,12 +230,12 @@ async fn a_recording_is_read_for_its_hotkey_and_one_that_cannot_be_read_stops_al
         // otherwise keep from it.
         let recording = stopping(&[Action::ToggleRecording]);
         assert_eq!(d.watched().await, [recording]);
-        let why = Unavailable::ReadFailed("raw input refused".to_owned().into());
+        let why = "raw input refused".to_owned().into();
         d.hotkey(HotkeyEvent::RecordingLost(why)).await;
         assert_eq!(d.activity(), Activity::Idle);
         assert_eq!(
             d.notice(),
-            "Recording stopped: hotkeys are unavailable: a keyboard cannot be read: raw input refused. Nothing was recorded, so nothing was saved"
+            "Recording stopped: the keyboard and mouse cannot be read: raw input refused. Nothing was recorded, so nothing was saved"
         );
         assert_eq!(d.watched().await, [Watching::default()]);
         // The hotkeys still work.

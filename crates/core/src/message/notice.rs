@@ -230,6 +230,10 @@ pub enum Stop {
     Screens(PointScreens),
     /// The keyboards a recording reads can no longer be read.
     Hotkeys(Unavailable),
+    /// What a recording reads can no longer be read, while the hotkeys
+    /// still work: on Windows, raw input refused or the message thread was
+    /// out of reach.
+    InputLost(Quoted),
     /// The recording reached the largest size a recording may have.
     Full,
     /// The recording reached its time limit, in minutes.
@@ -249,6 +253,10 @@ impl fmt::Display for Stop {
             }
             Stop::Screens(why) => write!(f, "Clicking stopped: {why}"),
             Stop::Hotkeys(why) => write!(f, "Recording stopped: {why}"),
+            Stop::InputLost(why) => write!(
+                f,
+                "Recording stopped: the keyboard and mouse cannot be read: {why}"
+            ),
             Stop::Full => {
                 f.write_str("Recording stopped: it reached the largest size a recording may have")
             }

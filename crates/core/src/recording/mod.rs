@@ -45,7 +45,7 @@ pub use manage::{ChangeError, Changed, Doomed, Removed, delete, rename};
 pub use recorder::{Ending, KeyInput, Recorder, Taken};
 pub use source::{PointerSource, System};
 pub use store::{recordings_dir, remove_stale, save};
-pub use tap::{Heard, RecordingFeed, RecordingSlot, Stamp};
+pub use tap::{Heard, HeldNow, RecordingFeed, RecordingSlot, Stamp};
 
 use crate::input::Held;
 
