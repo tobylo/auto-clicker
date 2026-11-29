@@ -401,7 +401,8 @@ fn clicks_at_10_12_and_15_ms_arrive_on_time() {
             // As the daemon sends: every press marked in the watchdog's
             // table, every release checked before and after.
             let table = Arc::new(Table::private());
-            let input = Watched::open(Arc::clone(&table));
+            let wake = Arc::new(crate::resend::Wake::new().unwrap());
+            let input = Watched::open(Arc::clone(&table), wake);
             let signals = Signals {
                 stop: std::future::pending::<()>(),
                 shutdown: std::future::pending::<()>(),

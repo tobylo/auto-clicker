@@ -14,6 +14,7 @@ mod mutex;
 mod table;
 mod wait;
 
+pub(crate) use after::stay;
 pub use after::{Released, Stayed, release};
 pub use handles::{Attached, Daemon, Handles, attach, start_daemon};
 pub use launch::{DAEMON, Launch, WATCHDOG, arguments, parse};

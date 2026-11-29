@@ -13,8 +13,8 @@
 //! `vm run` holds (docs/decisions/0006, "Tooling found broken"), so type
 //! the password straight into the QEMU monitor instead
 //! (`~/.local/share/auto-clicker-vm/vm/run/monitor.sock`, one `sendkey` per
-//! key: a space to raise the field, the password from that state folder,
-//! then `ret`), as 0006's `drive.py unlock` does. It passes by unless
+//! key: a space to raise the field if it is not up already, the password
+//! from that state folder, then `ret`), as 0006's `drive.py unlock` does. It passes by unless
 //! `AUTO_CLICKER_TEST_UNLOCK` is set; run it alone, and unlock once the
 //! VM's screen has shown the lock for about ten seconds: the test kills the
 //! daemon a second after the lock and checks the release stayed owed, and
@@ -25,12 +25,18 @@
 //! scripts/windows-vm/vm run --timeout 900 --workdir 'C:\work\<dir>' -- 'set AUTO_CLICKER_TEST_UNLOCK=1&& cargo test --locked -p auto-clicker --test windows_daemon -- --ignored --exact resend::a_release_the_lock_screen_blocked_is_sent_again_after_unlock'
 //! ```
 //!
-//! Four tests need an elevated process and pass by otherwise; run each
+//! `resend::a_release_the_daemon_owes_from_the_lock_screen_is_delivered_after_unlock`
+//! runs the same way, unlocked as soon as the lock shows: the daemon itself
+//! sends the release after the unlock.
+//!
+//! Six tests need an elevated process and pass by otherwise; run each
 //! alone through the elevated runner:
 //!
 //! ```text
 //! scripts/windows-vm/vm run --elevated --timeout 900 --workdir 'C:\work\<dir>' -- cargo test --locked -p auto-clicker --test windows_daemon -- --ignored --exact resend::a_release_an_elevated_window_blocked_is_sent_again_once_it_leaves
 //! scripts/windows-vm/vm run --elevated --timeout 900 --workdir 'C:\work\<dir>' -- cargo test --locked -p auto-clicker --test windows_daemon -- --ignored --exact resend::a_new_start_refuses_starts_while_an_earlier_watchdog_still_sends
+//! scripts/windows-vm/vm run --elevated --timeout 900 --workdir 'C:\work\<dir>' -- cargo test --locked -p auto-clicker --test windows_daemon -- --ignored --exact resend::a_release_an_elevated_window_blocked_is_sent_again_by_the_daemon_once_it_leaves
+//! scripts/windows-vm/vm run --elevated --timeout 900 --workdir 'C:\work\<dir>' -- cargo test --locked -p auto-clicker --test windows_daemon -- --ignored --exact resend::killing_the_watchdog_behind_an_elevated_window_releases_once_it_leaves_and_new_starts_wait
 //! scripts/windows-vm/vm run --elevated --timeout 900 --workdir 'C:\work\<dir>' -- cargo test --locked -p auto-clicker --test windows_daemon -- --ignored --exact an_elevated_watchdog_refuses_before_it_writes_or_starts_anything
 //! scripts/windows-vm/vm run --elevated --timeout 900 --workdir 'C:\work\<dir>' -- cargo test --locked -p auto-clicker --test windows_daemon -- --ignored --exact a_hotkey_start_with_a_program_running_as_administrator_in_front_is_refused
 //! ```

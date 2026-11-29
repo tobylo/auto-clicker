@@ -79,10 +79,13 @@ fn left() -> Held {
     Held::Button(Button::Left)
 }
 
+/// The run's output over a table of its own, what is in front at each
+/// question as `contexts` says, Windows refusing `refuse`; the table, and
+/// the pass's wake.
 fn watched(
     contexts: &[Context],
     refuse: &[(Held, PressState)],
-) -> (Input<Watched<Noting, Script>>, Arc<Table>) {
+) -> (Input<Watched<Noting, Script>>, Arc<Table>, Arc<Wake>) {
     let table = Arc::new(Table::private());
     let output = Noting {
         table: Arc::clone(&table),
@@ -90,20 +93,20 @@ fn watched(
         refuse: refuse.to_vec(),
     };
     let probe = Script(contexts.iter().copied().collect());
-    (
-        Input::new(Watched::over(output, probe, Arc::clone(&table))),
-        table,
-    )
+    let wake = Arc::new(Wake::new().unwrap());
+    let watched = Watched::over(output, probe, Arc::clone(&table), Arc::clone(&wake));
+    (Input::new(watched), table, wake)
 }
 
 #[test]
 fn a_press_is_marked_before_it_is_sent_and_cleared_once_its_release_arrived() {
-    let (mut input, table) = watched(&[], &[]);
+    let (mut input, table, wake) = watched(&[], &[]);
     input.press_key(Key::new(17).unwrap()).unwrap();
     input.press_button(Button::Left).unwrap();
     assert!(table.owes(w()) && table.owes(left()));
     input.release_all().unwrap();
     assert!(!table.owes(w()) && !table.owes(left()));
+    assert!(!wake.taken(), "a delivered release woke the pass");
     let noted = &input.backend().output.noted;
     assert_eq!(
         noted[..2],
@@ -116,7 +119,7 @@ fn a_press_is_marked_before_it_is_sent_and_cleared_once_its_release_arrived() {
 
 #[test]
 fn a_press_that_failed_stays_marked_until_its_release_arrives() {
-    let (mut input, table) = watched(&[], &[(w(), PressState::Down)]);
+    let (mut input, table, _) = watched(&[], &[(w(), PressState::Down)]);
     assert!(input.press_key(Key::new(17).unwrap()).is_err());
     assert!(table.owes(w()));
     input.release_all().unwrap();
@@ -143,12 +146,16 @@ fn a_release_that_may_not_have_arrived_stays_owed_and_the_run_goes_on() {
         ("refused", vec![OPEN, OPEN], vec![(w(), PressState::Up)]),
     ];
     for (name, contexts, refuse) in cases {
-        let (mut input, table) = watched(&contexts, &refuse);
+        let (mut input, table, wake) = watched(&contexts, &refuse);
         input.press_key(Key::new(17).unwrap()).unwrap();
-        // Released as far as the run goes: the backend owns it now.
+        assert!(!wake.taken(), "{name}: a press woke the pass");
+        // Released as far as the run goes: the backend owns it now, and
+        // the pass is woken to send it again.
         assert!(input.release_key(Key::new(17).unwrap()).is_ok(), "{name}");
         assert!(!input.is_held(w()), "{name}");
         assert!(table.owes(w()), "{name}");
+        assert_eq!(table.owed(), [w()], "{name}");
+        assert!(wake.taken(), "{name}: the pass was not woken");
         // Counted, to be logged once the output goes, after every release.
         let expected = if name == "refused" {
             Missed {
@@ -166,20 +173,24 @@ fn a_release_that_may_not_have_arrived_stays_owed_and_the_run_goes_on() {
 }
 
 #[test]
-fn an_owed_release_that_arrives_later_clears_its_mark() {
-    let (mut input, table) = watched(&[ELEVATED, ELEVATED], &[]);
+fn a_press_of_an_owed_item_takes_it_back_and_its_next_release_frees_it() {
+    let (mut input, table, wake) = watched(&[ELEVATED, ELEVATED], &[]);
     input.press_key(Key::new(17).unwrap()).unwrap();
     input.release_key(Key::new(17).unwrap()).unwrap();
-    assert!(table.owes(w()));
-    // Pressed and released again with the user's window in front.
+    assert!(table.owes(w()) && wake.taken());
+    // Pressed again: no longer owed to the pass, held by the run.
     input.press_key(Key::new(17).unwrap()).unwrap();
+    assert_eq!(table.owed(), []);
+    assert!(table.owes(w()));
+    // Released with the user's window in front.
     input.release_key(Key::new(17).unwrap()).unwrap();
     assert!(!table.owes(w()));
+    assert!(!wake.taken());
 }
 
 #[test]
 fn moves_and_scrolls_leave_the_table_alone() {
-    let (mut input, table) = watched(&[], &[]);
+    let (mut input, table, _) = watched(&[], &[]);
     input.move_relative(3, 4).unwrap();
     input.scroll(1).unwrap();
     assert_eq!(table.copy(), [0; crate::watchdog::TABLE_LEN]);
@@ -190,7 +201,8 @@ fn moves_and_scrolls_go_through_to_the_output() {
     use auto_clicker_core::input::fake::{Call, FakeBackend};
     let (output, log) = FakeBackend::new();
     let table = Arc::new(Table::private());
-    let mut watched = Watched::over(output, Script(VecDeque::new()), table);
+    let wake = Arc::new(Wake::new().unwrap());
+    let mut watched = Watched::over(output, Script(VecDeque::new()), table, wake);
     let point = AbsolutePosition { x: 100, y: 200 };
     watched.move_relative(3, 4).unwrap();
     watched.move_absolute(point).unwrap();

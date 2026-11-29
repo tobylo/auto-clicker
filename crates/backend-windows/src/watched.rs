@@ -3,11 +3,13 @@
 //! its mark is cleared only once the release is delivered. Should the
 //! daemon die in between, the watchdog releases what is marked.
 //!
-//! Marking is a store to shared memory, nothing more, so a click never
-//! waits on the watchdog. A release that may not have arrived stays marked:
-//! the backend owns it from then on, and the run goes on. The watchdog sends
-//! it once the daemon ends, and again until it arrives; the daemon sending
-//! it again while it runs is WN06d's.
+//! Marking is a compare-exchange on shared memory, nothing more, so a click
+//! never waits on the watchdog. A release that may not have arrived stays
+//! marked, as owed: the backend owns it from then on, and the run goes on.
+//! Its move from held to owed sets the daemon's pass's wake, which never
+//! waits either, and the pass sends it again on a thread of its own
+//! ([`crate::resend::Pass`]); the watchdog sends what is still owed once the
+//! daemon ends (WN06d).
 
 use std::sync::Arc;
 
@@ -18,6 +20,7 @@ use auto_clicker_core::log;
 
 use crate::delivery::{Context, Delivery, context, context_read, judge};
 use crate::output::Output;
+use crate::resend::Wake;
 use crate::watchdog::Table;
 
 /// What is in front, asked before and after each release.
@@ -54,6 +57,8 @@ pub struct Watched<B = Output, P = Desktop> {
     output: B,
     probe: P,
     table: Arc<Table>,
+    /// The pass's wake, set when a release may not have arrived.
+    wake: Arc<Wake>,
     /// The releases that may not have arrived, counted while the output
     /// is open and logged once it is dropped, after every release was
     /// tried: a log write that stalls holds up none of them.
@@ -71,19 +76,21 @@ pub(crate) struct Missed {
 
 impl Watched {
     /// SendInput's output over `table`, wrapped so every press is tracked
-    /// and released.
-    pub fn open(table: Arc<Table>) -> Input<Watched> {
-        Input::new(Watched::over(Output::bare(), Desktop, table))
+    /// and released, and what may not have arrived wakes the pass.
+    pub fn open(table: Arc<Table>, wake: Arc<Wake>) -> Input<Watched> {
+        Input::new(Watched::over(Output::bare(), Desktop, table, wake))
     }
 }
 
 impl<B: InputBackend, P: Probe> Watched<B, P> {
-    /// `output`, keeping `table`, with `probe` saying what is in front.
-    pub fn over(output: B, probe: P, table: Arc<Table>) -> Watched<B, P> {
+    /// `output`, keeping `table`, with `probe` saying what is in front and
+    /// `wake` waking the pass.
+    pub fn over(output: B, probe: P, table: Arc<Table>, wake: Arc<Wake>) -> Watched<B, P> {
         Watched {
             output,
             probe,
             table,
+            wake,
             missed: Missed::default(),
         }
     }
@@ -91,7 +98,7 @@ impl<B: InputBackend, P: Probe> Watched<B, P> {
     fn write(&mut self, item: Held, state: PressState) -> Result<(), InputError> {
         match state {
             PressState::Down => {
-                self.table.mark(item);
+                self.table.press(item);
                 send(&mut self.output, item, state)
             }
             PressState::Up => {
@@ -101,20 +108,23 @@ impl<B: InputBackend, P: Probe> Watched<B, P> {
         }
     }
 
-    /// Sends `item`'s release and clears its mark if it was delivered;
-    /// otherwise it stays marked, as owed.
+    /// Sends `item`'s release and frees its cell if it was delivered;
+    /// otherwise it becomes owed, and the pass is woken.
     fn release(&mut self, item: Held) {
         let before = self.probe.context();
         let sent = send(&mut self.output, item, PressState::Up);
         let after = self.probe.context();
-        match judge(before, after, &sent) {
-            Delivery::Delivered => self.table.clear(item),
-            Delivery::Blocked => {
-                self.missed.blocked = self.missed.blocked.saturating_add(1);
+        let missed = match judge(before, after, &sent) {
+            Delivery::Delivered => {
+                self.table.delivered(item);
+                return;
             }
-            Delivery::Refused => {
-                self.missed.refused = self.missed.refused.saturating_add(1);
-            }
+            Delivery::Blocked => &mut self.missed.blocked,
+            Delivery::Refused => &mut self.missed.refused,
+        };
+        *missed = missed.saturating_add(1);
+        if self.table.missed(item) {
+            self.wake.set();
         }
     }
 }
@@ -166,8 +176,7 @@ impl<B, P> Drop for Watched<B, P> {
         }
         log::line(format_args!(
             "auto-clicker: {blocked} releases could not be counted delivered as Windows blocked \
-             them and {refused} as it refused them; what is still owed, the watchdog sends when \
-             the daemon ends"
+             them and {refused} as it refused them; they are sent again once they can arrive"
         ));
     }
 }

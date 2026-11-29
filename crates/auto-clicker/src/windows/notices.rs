@@ -79,6 +79,9 @@ pub struct Notices {
     icon_refused: bool,
     /// Where a choice of Settings goes: the settings window's keeper.
     settings: Option<mpsc::UnboundedSender<()>>,
+    /// What wakes the pass that sends owed releases again: an unlock, a
+    /// reconnect or a session read may let them arrive.
+    pass: Option<Box<dyn Fn() + Send>>,
 }
 
 impl Notices {
@@ -90,7 +93,14 @@ impl Notices {
             commands: Commands::default(),
             icon_refused: false,
             settings: None,
+            pass: None,
         }
+    }
+
+    /// An unlock, a reconnect or a session read calls `wake`, which wakes the pass and
+    /// never waits; until this is called, they wake nothing.
+    pub fn wake_pass_with(&mut self, wake: impl Fn() + Send + 'static) {
+        self.pass = Some(Box::new(wake));
     }
 
     /// A choice of Settings goes to `settings`, the settings window's
@@ -146,6 +156,14 @@ impl Notices {
                 return log::line(format_args!(
                     "auto-clicker: woken by window message {message:#06x}"
                 ));
+            }
+            // A session read that succeeds can say connected again, after
+            // one that failed or a disconnect.
+            WindowEvent::Session(SessionChange::Unlock | SessionChange::Connect)
+            | WindowEvent::SessionRead(Ok(_)) => {
+                if let Some(wake) = &self.pass {
+                    wake();
+                }
             }
             _ => {}
         }

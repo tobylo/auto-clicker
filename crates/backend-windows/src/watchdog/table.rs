@@ -3,11 +3,24 @@
 //! (`BTN_LEFT` is 0x110). A byte that is not 0 says a release is owed for
 //! that code. Indexed by code, the table is never full.
 //!
-//! The daemon marks a code before it sends the press and clears it only
-//! once the release is delivered ([`crate::watched`]). The watchdog reads
-//! the table once, after the daemon ended, and trusts nothing in it: it
-//! copies the bytes and keeps only releases of codes that are a key or a
-//! button ([`Owed`]).
+//! In the daemon a cell has four states, and two threads move it, each
+//! only by compare-exchange, so neither undoes the other (WN06d):
+//!
+//! - free: nothing owed;
+//! - held: a run pressed it, and its release is not tried yet;
+//! - owed: a release was tried that may not have arrived;
+//! - claimed: the daemon's pass is sending that release again.
+//!
+//! The run moves any other state to held before it sends a press, held to
+//! free once a release is delivered, and held to owed when it may not have
+//! arrived; only that last move wakes the pass ([`crate::watched`]). The
+//! pass moves owed to claimed before it sends, then claimed to free or back
+//! to owed ([`crate::resend`]); a press in between wins, and the pass lets
+//! the item go. The win is the cell's: the pass's key-up may still reach
+//! Windows after the run's press, which ends that hold early, and nothing
+//! stays pressed (#140). The watchdog reads the table once, after the daemon ended,
+//! and trusts nothing in it: it copies the bytes and keeps only releases of
+//! codes that are a key or a button ([`Owed`]), any state but free owing.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -29,8 +42,12 @@ pub const TABLE_LEN: usize = KEY_MAX + 1;
 
 /// The table's byte for a code that owes nothing.
 const FREE: u8 = 0;
-/// The byte the daemon writes for a code that owes a release.
-const OWED: u8 = 1;
+/// Pressed by a run; its release not yet tried.
+const HELD: u8 = 1;
+/// A release was tried that may not have arrived.
+const OWED: u8 = 2;
+/// The daemon's pass is sending the release again.
+const CLAIMED: u8 = 3;
 
 /// The shared table, as one process maps it.
 pub struct Table {
@@ -58,19 +75,63 @@ enum Keep {
 }
 
 impl Table {
-    /// Whether a release is owed for `item`.
+    /// Whether a release is owed for `item`: in any state but free.
     pub fn owes(&self, item: Held) -> bool {
         self.cell(item).load(Ordering::Acquire) != FREE
     }
 
-    /// Marks `item` as owing a release: done before its press is sent.
-    pub fn mark(&self, item: Held) {
-        self.cell(item).store(OWED, Ordering::Release);
+    /// A run is about to press `item`: whatever state it is in becomes
+    /// held, so a pass that claimed it lets it go. Done before the press is
+    /// sent.
+    pub fn press(&self, item: Held) {
+        let cell = self.cell(item);
+        let mut now = cell.load(Ordering::Acquire);
+        while now != HELD {
+            match cell.compare_exchange(now, HELD, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return,
+                Err(found) => now = found,
+            }
+        }
     }
 
-    /// Clears `item`: done once its release is delivered.
-    pub fn clear(&self, item: Held) {
-        self.cell(item).store(FREE, Ordering::Release);
+    /// A run's release of `item` was delivered: held becomes free.
+    pub fn delivered(&self, item: Held) {
+        self.move_cell(item, HELD, FREE);
+    }
+
+    /// A run's release of `item` may not have arrived: held becomes owed.
+    /// Whether it did, which is what wakes the pass.
+    pub fn missed(&self, item: Held) -> bool {
+        self.move_cell(item, HELD, OWED)
+    }
+
+    /// The pass is about to send `item`'s release again: owed becomes
+    /// claimed. Whether it did; when not, a run holds it.
+    pub fn claim(&self, item: Held) -> bool {
+        self.move_cell(item, OWED, CLAIMED)
+    }
+
+    /// The pass's release of `item` was `delivered`, or not: claimed
+    /// becomes free, or owed again. Whether it did; when not, a run pressed
+    /// it meanwhile and holds it.
+    pub fn settle(&self, item: Held, delivered: bool) -> bool {
+        self.move_cell(item, CLAIMED, if delivered { FREE } else { OWED })
+    }
+
+    /// The items whose release is owed and not claimed, in code order:
+    /// what the daemon's pass sends.
+    pub fn owed(&self) -> Vec<Held> {
+        (0..TABLE_LEN)
+            .filter(|&index| self.at(index).load(Ordering::Acquire) == OWED)
+            .filter_map(|index| u16::try_from(index).ok().and_then(item))
+            .collect()
+    }
+
+    /// Moves `item`'s cell from `from` to `to`, if it is in `from`.
+    fn move_cell(&self, item: Held, from: u8, to: u8) -> bool {
+        self.cell(item)
+            .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
     }
 
     /// A copy of every byte, read once: what the watchdog parses.

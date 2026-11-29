@@ -94,42 +94,58 @@ impl Released {
         if self.missed() == 0 {
             return Stayed::Delivered;
         }
-        let left = |resend: &Resend| resend.owed();
-        let stop = match Stop::new() {
-            Ok(stop) => stop,
-            Err(err) => return Stayed::Failed(err, left(&self.resend)),
-        };
-        // Neither is needed to send: without them a new start is not
-        // refused meanwhile, or an unlock, a reconnect and the session's
-        // end are not heard (the hooks still hear the desktop come back).
-        let mut mutex = Holding::take()
-            .inspect_err(|err| {
-                log::line(format_args!(
-                    "auto-clicker-watchdog: the watchdogs' mutex cannot be held ({err}); \
-                     a new start is not refused meanwhile"
-                ));
-            })
-            .ok();
-        let window = Window::open()
-            .inspect_err(|err| {
-                log::line(format_args!(
-                    "auto-clicker-watchdog: session notices cannot be heard ({err})"
-                ));
-            })
-            .ok();
-        let ended = resend::send_until_delivered(
-            &mut self.resend,
-            &mut desktop(),
-            &stop,
-            mutex.as_mut().map(|mutex| mutex as &mut dyn Also),
-        );
-        drop(window);
-        drop(mutex);
-        match ended {
-            Ended::Delivered => Stayed::Delivered,
-            Ended::Stopped => Stayed::SessionEnds(left(&self.resend)),
-            Ended::Failed(err) => Stayed::Failed(err, left(&self.resend)),
+        stay(&mut self.resend, "auto-clicker-watchdog", |_| {})
+    }
+}
+
+/// Stays until every release `resend` owes is delivered, or the session
+/// ends: takes the watchdogs' mutex and calls `held` with whether it holds
+/// it, then opens the window and passes until done. `who` names the
+/// program in its log. Runs on one thread throughout, which owns the
+/// mutex, the window and the hooks: the watchdog's, or a daemon's pass
+/// thread whose watchdog ended (WN06d).
+pub(crate) fn stay(resend: &mut Resend, who: &str, held: impl FnOnce(bool)) -> Stayed {
+    let left = |resend: &Resend| resend.owed();
+    let stop = match Stop::new() {
+        Ok(stop) => stop,
+        Err(err) => {
+            held(false);
+            return Stayed::Failed(err, left(resend));
         }
+    };
+    // Neither is needed to send: without them a new start is not refused
+    // meanwhile, or an unlock, a reconnect and the session's end are not
+    // heard (the hooks still hear the desktop come back).
+    let mut mutex = Holding::take()
+        .inspect_err(|err| {
+            log::line(format_args!(
+                "{who}: the watchdogs' mutex cannot be held ({err}); a new start may not be \
+                 refused meanwhile"
+            ));
+        })
+        .ok();
+    // Opened is not held: while an earlier watchdog holds it, a new start
+    // waits on that one, and could take it before this thread does.
+    held(mutex.as_ref().is_some_and(Holding::held));
+    let window = Window::open()
+        .inspect_err(|err| {
+            log::line(format_args!(
+                "{who}: session notices cannot be heard ({err})"
+            ));
+        })
+        .ok();
+    let ended = resend::send_until_delivered(
+        resend,
+        &mut desktop(),
+        &stop,
+        mutex.as_mut().map(|mutex| mutex as &mut dyn Also),
+    );
+    drop(window);
+    drop(mutex);
+    match ended {
+        Ended::Delivered => Stayed::Delivered,
+        Ended::Stopped => Stayed::SessionEnds(left(resend)),
+        Ended::Failed(err) => Stayed::Failed(err, left(resend)),
     }
 }
 
