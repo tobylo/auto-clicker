@@ -204,9 +204,12 @@ fn the_timed_tries_end_however_late_they_are_counted() {
 }
 
 /// Output over the daemon's table that, as it sends W's release, has a run
-/// press W again: a press between the pass's claim and its settle.
+/// press `presses`: W itself, a press between the pass's claim and its
+/// settle, or another item, a press between the pass's read of the table
+/// and its claim.
 struct PressedMeanwhile {
     table: Arc<Table>,
+    presses: Held,
     sent: Vec<Call>,
 }
 
@@ -218,7 +221,7 @@ impl InputBackend for PressedMeanwhile {
     fn key(&mut self, key: Key, state: PressState) -> Result<(), InputError> {
         self.sent.push(Call::Key(key, state));
         if key == w() {
-            self.table.press(Held::Key(key));
+            self.table.press(self.presses);
         }
         Ok(())
     }
@@ -254,6 +257,7 @@ fn a_press_between_the_claim_and_the_settle_wins_and_the_pass_lets_go() {
     let mut via = Via {
         output: PressedMeanwhile {
             table: Arc::clone(&table),
+            presses: Held::Key(w()),
             sent: Vec::new(),
         },
         probe: Script::always(OPEN),
@@ -323,4 +327,54 @@ fn the_pass_sends_only_what_the_table_owes_now() {
         Next::Done
     );
     assert_eq!(log.calls().len(), 2);
+}
+
+#[test]
+fn a_press_between_the_read_and_the_claim_wins_and_nothing_is_sent_for_it() {
+    let left = Held::Button(Button::Left);
+    let table = owing(&[Held::Key(w()), left]);
+    let mut resend = Resend::over(Arc::clone(&table));
+    let mut via = Via {
+        output: PressedMeanwhile {
+            table: Arc::clone(&table),
+            presses: left,
+            sent: Vec::new(),
+        },
+        probe: Script::always(OPEN),
+    };
+    // The pass read both as owed; a run presses the button while W's
+    // release goes, so the button's claim fails and its release is never
+    // sent: the run holds it.
+    assert_eq!(
+        resend.pass(Cause::Event, Instant::now(), &mut via),
+        Next::Done
+    );
+    assert_eq!(via.output.sent, [Call::Key(w(), PressState::Up)]);
+    assert_eq!(resend.owed(), 0);
+    assert!(table.owes(left) && table.owed().is_empty());
+}
+
+#[test]
+fn an_item_a_run_pressed_again_is_let_go_even_while_it_cannot_be_sent() {
+    let table = owing(&[Held::Key(w())]);
+    let mut resend = Resend::over(Arc::clone(&table));
+    let (output, log) = FakeBackend::new();
+    let mut via = Via {
+        output,
+        probe: Script::always(ELEVATED),
+    };
+    assert_eq!(
+        resend.pass(Cause::Event, Instant::now(), &mut via),
+        Next::Events
+    );
+    assert_eq!(resend.owed(), 1);
+    // A run presses W again behind the elevated window: the pass owes it
+    // no more, and stops waiting on events for it.
+    table.press(Held::Key(w()));
+    assert_eq!(
+        resend.pass(Cause::Event, Instant::now(), &mut via),
+        Next::Done
+    );
+    assert_eq!(resend.owed(), 0);
+    assert_eq!(log.calls(), []);
 }

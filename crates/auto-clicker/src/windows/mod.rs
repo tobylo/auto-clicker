@@ -101,20 +101,28 @@ pub fn main() -> ExitCode {
             "auto-clicker: not per-monitor DPI aware ({err}); absolute moves may land off"
         ));
     }
-    let (status, outliving) = run(attached);
+    let (status, outlived) = run(attached);
     // The name goes before the message, which waits for the user: a new
     // start meanwhile is not told the daemon is already running. A pass
     // still sending holds the watchdogs' mutex by now, so that start
-    // refuses starts until it is done.
-    drop::<Instance>(instance);
-    if let Some(pass) = outliving {
-        show_error(TITLE, watchdog_ended_text(language()));
-        // Ends once every release is delivered or the session ends, as the
-        // watchdog's own stay does; at once when nothing was owed.
-        pass.join();
-        return ExitCode::from(EXIT_WATCHDOG_ENDED);
-    }
-    status
+    // refuses starts until it is done; one that did not say so in time
+    // may yet send, so the name stays until it has ended.
+    let Some(Outlived { pass, name_waits }) = outlived else {
+        drop::<Instance>(instance);
+        return status;
+    };
+    let kept = if name_waits {
+        Some(instance)
+    } else {
+        drop::<Instance>(instance);
+        None
+    };
+    show_error(TITLE, watchdog_ended_text(language()));
+    // Ends once every release is delivered or the session ends, as the
+    // watchdog's own stay does; at once when nothing was owed.
+    pass.join();
+    drop(kept);
+    ExitCode::from(EXIT_WATCHDOG_ENDED)
 }
 
 /// Starts the watchdog beside this program, which starts the daemon with
@@ -226,7 +234,7 @@ fn claim_text(err: &ClaimError, language: Language) -> String {
 /// logoff, the watchdog's end or the message thread's end; then ends the
 /// message thread. The status, and the pass if the watchdog ended: it then
 /// stays until what is owed is delivered.
-fn run(attached: Attached) -> (ExitCode, Option<Pass>) {
+fn run(attached: Attached) -> (ExitCode, Option<Outlived>) {
     let Attached { table, watchdog } = attached;
     let table = Arc::new(table);
     let (runtime, pass) = match start(&table) {
@@ -317,27 +325,47 @@ fn start(table: &Arc<Table>) -> Result<(tokio::runtime::Runtime, Pass), String> 
     Ok((runtime, pass))
 }
 
+/// A daemon's pass once its watchdog ended, which stays until what is owed
+/// is delivered.
+struct Outlived {
+    pass: Pass,
+    /// The daemon's name is kept until the pass ends.
+    name_waits: bool,
+}
+
 /// The pass once the controller has ended. Stopped within its deadline, as
 /// the watchdog sends what is still owed; but if the watchdog ended, it is
-/// told to stay, and returned once it has taken the watchdogs' mutex.
-fn after_controller(mut pass: Pass, watchdog_ended: bool) -> Option<Pass> {
+/// told to stay, and returned once it has taken the watchdogs' mutex or
+/// its deadline passed.
+fn after_controller(mut pass: Pass, watchdog_ended: bool) -> Option<Outlived> {
     if !watchdog_ended {
         if !pass.stop(PASS_STOP) {
             log::line(format_args!("auto-clicker: the pass did not end in time"));
         }
         return None;
     }
-    match pass.outlive_watchdog(PASS_STOP) {
+    let said = pass.outlive_watchdog(PASS_STOP);
+    match said {
         Outliving::Nothing => {}
         Outliving::Staying => log::line(format_args!(
             "auto-clicker: releases maybe not delivered are sent again before the daemon exits"
         )),
         Outliving::Silent => log::line(format_args!(
-            "auto-clicker: the pass did not say in time whether it stays; a new start may \
-             not be refused meanwhile"
+            "auto-clicker: the pass did not say in time whether it stays; the daemon keeps \
+             its name until the pass has ended"
         )),
     }
-    Some(pass)
+    Some(Outlived {
+        pass,
+        name_waits: name_waits_for(&said),
+    })
+}
+
+/// Whether the daemon's name must wait for its pass to end: when the pass
+/// did not say in time that it holds the watchdogs' mutex, it may yet send,
+/// and a new start must not run beside it meanwhile.
+fn name_waits_for(said: &Outliving) -> bool {
+    *said == Outliving::Silent
 }
 
 /// Starts the settings window's keeper on `runtime`, which runs it once the
@@ -462,6 +490,13 @@ mod tests {
 
     /// Set in the child process the next test starts.
     const CHILD: &str = "AUTO_CLICKER_TEST_CHILD";
+
+    #[test]
+    fn the_name_waits_for_a_pass_only_when_it_said_nothing_in_time() {
+        assert!(!name_waits_for(&Outliving::Nothing));
+        assert!(!name_waits_for(&Outliving::Staying));
+        assert!(name_waits_for(&Outliving::Silent));
+    }
 
     #[test]
     fn the_daemon_logs_to_its_file_under_localappdata() {

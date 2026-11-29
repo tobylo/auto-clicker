@@ -16,7 +16,9 @@
 //! arrived; only that last move wakes the pass ([`crate::watched`]). The
 //! pass moves owed to claimed before it sends, then claimed to free or back
 //! to owed ([`crate::resend`]); a press in between wins, and the pass lets
-//! the item go. The watchdog reads the table once, after the daemon ended,
+//! the item go. The win is the cell's: the pass's key-up may still reach
+//! Windows after the run's press, which ends that hold early, and nothing
+//! stays pressed (#140). The watchdog reads the table once, after the daemon ended,
 //! and trusts nothing in it: it copies the bytes and keeps only releases of
 //! codes that are a key or a button ([`Owed`]), any state but free owing.
 
