@@ -144,8 +144,9 @@ thread_local! {
 }
 
 /// `holder` reads raw input from now on, sent to `window`: what it needs
-/// and no one read yet is registered. A claim Windows refused leaves
-/// nothing registered that was not before, and is not counted.
+/// and no one read yet is registered. A claim Windows refused is not
+/// counted, and what it registered is removed again; a removal Windows
+/// refuses then is tried again at each raw event ([`settle`]).
 ///
 /// # Errors
 /// Windows refused a registration.

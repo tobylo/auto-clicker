@@ -508,11 +508,23 @@ fn fired_as_its_press(all: &[Got]) {
         .iter()
         .position(|got| matches!(got, Got::Heard(9, Heard::Key(input)) if *input == firing))
         .unwrap_or_else(|| panic!("no firing press in {shown_all:#?}"));
+    let stop = |got: &Got| {
+        matches!(
+            got,
+            Got::Hotkey(HotkeyEvent::Fired(Action::ToggleRecording))
+        )
+    };
     let fired = all
         .iter()
-        .position(|got| matches!(got, Got::Hotkey(HotkeyEvent::Fired(_))))
+        .position(stop)
         .unwrap_or_else(|| panic!("no hotkey in {shown_all:#?}"));
     assert!(at < fired, "{shown_all:#?}");
+    // Fired once, by whichever path heard it.
+    assert_eq!(
+        all.iter().filter(|got| stop(got)).count(),
+        1,
+        "{shown_all:#?}"
+    );
     let before = keys_heard(&all[..at]);
     let after = keys_heard(&all[at + 1..]);
     assert_eq!(before.len(), 3, "{shown_all:#?}");
