@@ -21,7 +21,7 @@
    - Presses that DWM answers at once stay at about 0.2 ms.
    - **Releases.** In two bursts, five releases each took 1.2 to 4.4 ms. Each had a DWM hit test and a composed frame inside the call, and other programs' threads woke the sender through win32k several times during it. What they waited on is not determined.
 2. **Spells come while Windows' own interface makes DWM compose.**
-   - **After a restart they are dense.** After each of three restarts, bursts of one to three seconds came at the same times after boot, to within seconds: about 1.2, 5.2 and 7.4 minutes, with a looser cluster at 2.2 minutes after restart 3. In each, a Windows program reached DWM's frame thread through win32k or the graphics driver:
+   - **After a restart they are dense.** Bursts of one to three seconds came at the same times after boot, to within seconds: at about 1.2 and 5.2 minutes after each of three restarts, and at 7.4 minutes after restarts 2 and 3 (restart 1's hunts had stopped by then), with a looser cluster at 2.2 minutes after restart 3. In each, a Windows program reached DWM's frame thread through win32k or the graphics driver:
      - at 1.2 minutes, the Widgets board (`WidgetBoard.exe`), whose taskbar button switched between the weather and an alert;
      - at 5.2 minutes, Explorer;
      - at 7.4 minutes, Settings (`SystemSettings.exe`), behind `ApplicationFrameHost.exe`, though no Settings window was shown.
@@ -78,7 +78,7 @@
   - In 173 of 179 slow presses, the hit test came after one or two frames, within the call.
   - This held for 114 of the 117 of 2.8 ms or more and for 59 of the 62 at 1 to 2.8 ms.
   - Of the 1,085 fast presses in the same seconds, 1,066 had their hit test before any frame.
-  - In the cluster at 30 minutes, 22 of 23 slow presses had their hit test after a frame.
+  - In the cluster at 30 minutes, all 12 slow presses had their hit test after two frames.
 - **Where DWM was.** Most slow presses began while DWM's frame thread was composing a frame or waiting for the next vblank, or just before it began one. Unlike 0008's lid-closed spell, DWM did not run its frame loop the whole time: it composed 18 to 70 frames in a burst's seconds (several hundred in one second right after a burst).
 - **Who woke the sender.** As in 0008:
   - most slow presses ended when DWM's hit-test thread woke the sender through win32k, or the receiver's own thread did just after;
@@ -103,3 +103,4 @@
 - **WN06's misses of 26 November** (5 of 54 runs, p99 1.02 to 1.53 ms) are not explained.
   - They came 2 to 4.5 hours after a boot, while a Windows cumulative update installed (16:33 to 16:36, with a restart pending until 20:33), on a boot where sends took about 0.5 ms at the median.
   - A rare later spell, like the one at 30 minutes, could have tipped them over, but their logs hold only each run's summary, so that cannot be checked.
+  - No slice owns them. A boot like that one, with sends twice as slow at the median, has not come back since 27 November; until one does, there is nothing new to trace.
