@@ -14,9 +14,9 @@
 
 use std::collections::BTreeMap;
 
-use auto_clicker_core::badge::{Badge, Mark};
 use auto_clicker_core::config::Corner;
-use auto_clicker_core::digits::{Label, Rgb};
+use auto_clicker_core::on_screen::Wanted;
+use auto_clicker_core::on_screen::fit::{Fit, MARGIN, Missing, Place, WHOLE};
 use auto_clicker_core::recording::MAX_OUTPUTS;
 use tokio::time::Instant;
 use wayland_client::protocol::wl_buffer::{self, WlBuffer};
@@ -42,8 +42,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::{
 };
 
 use super::{Arrived, Client, Global, Link};
-use crate::display::fit::{Fit, MARGIN, Missing, Place, WHOLE};
-use crate::display::{ANSWER, NAMESPACE, paint, shm};
+use crate::display::{ANSWER, NAMESPACE, shm};
 
 pub(crate) const COMPOSITOR: &str = "wl_compositor";
 pub(crate) const SHM: &str = "wl_shm";
@@ -113,44 +112,6 @@ impl Offered {
             .compositor
             .is_some_and(|global| global.version >= OLDEST_COMPOSITOR);
         compositor && self.shm.is_some() && self.shell.is_some()
-    }
-}
-
-/// What should show on every screen.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Wanted {
-    /// A tray start's countdown in the middle: the label, in the job's
-    /// colour.
-    Countdown { label: Label, colour: Rgb },
-    /// A run's badge, in the corner.
-    Badge { badge: Badge, corner: Corner },
-}
-
-impl Wanted {
-    /// What it shows, in a word: the label, or the badge's mark.
-    pub(crate) fn text(&self) -> &str {
-        match self {
-            Wanted::Countdown { label, .. } => label.text(),
-            Wanted::Badge { badge, .. } => match badge.mark {
-                Mark::Pointer => "pointer",
-                Mark::Dot => "dot",
-                Mark::Triangle => "triangle",
-            },
-        }
-    }
-
-    /// Whether `other` is the same kind of show: another second of the
-    /// countdown is, the badge after the countdown is not.
-    pub(crate) fn same_kind(&self, other: &Wanted) -> bool {
-        std::mem::discriminant(self) == std::mem::discriminant(other)
-    }
-
-    /// Its size and place on a screen `size` logical pixels large.
-    fn fit(&self, size: (i32, i32)) -> Result<Fit, Missing> {
-        match self {
-            Wanted::Countdown { label, .. } => Fit::of(label, size),
-            Wanted::Badge { corner, .. } => Fit::badge(*corner, size),
-        }
     }
 }
 
@@ -521,10 +482,7 @@ impl Surfaces {
             WHOLE
         };
         let size = shown.fit.buffer(scale)?;
-        let picture = match wanted {
-            Wanted::Countdown { label, colour } => paint::number(label, *colour, size),
-            Wanted::Badge { badge, .. } => paint::badge(*badge, size),
-        };
+        let picture = wanted.paint(size);
         let buffer = shm::buffer(&self.shm, &picture, name, queue).map_err(|err| {
             eprintln!("auto-clicker: no memory for the on-screen display's buffer: {err}");
             Missing::Memory

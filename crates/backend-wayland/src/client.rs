@@ -134,7 +134,7 @@ dispatch_to!(WlCallback, Mark, callback_event);
 mod sessions;
 pub(crate) use sessions::Refused;
 mod surfaces;
-pub(crate) use surfaces::{Showing, Wanted};
+pub(crate) use surfaces::Showing;
 
 impl Client {
     /// Binds the outputs offered at start and their xdg-outputs.

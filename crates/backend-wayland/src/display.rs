@@ -28,8 +28,6 @@
 //!   badge that follows one): never on a tick of the seconds, and never on
 //!   a timer.
 
-pub(crate) mod fit;
-pub(crate) mod paint;
 pub(crate) mod shm;
 
 use std::cell::{Cell, RefCell};
@@ -39,15 +37,14 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
-use auto_clicker_core::badge;
 use auto_clicker_core::controller::{LayoutWatch, View};
-use auto_clicker_core::digits::{self, Label};
 use auto_clicker_core::message::{NoOnScreen, NoScreens};
+use auto_clicker_core::on_screen::{Wanted, wanted};
 use tokio::sync::watch;
 use tokio::task::yield_now;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
-use crate::client::{Link, Showing, Wanted};
+use crate::client::{Link, Showing};
 use crate::{Shared, Wayland};
 
 /// The namespace every surface carries, for compositor rules: the guide
@@ -122,25 +119,6 @@ pub(crate) fn found(link: Result<&Link, NoScreens>) -> Result<(), NoOnScreen> {
         Err(NoScreens::NoXdgOutput) => Err(NoOnScreen::NoXdgOutput),
         Err(_) => Err(NoOnScreen::CannotConnect),
     }
-}
-
-/// What should show while `view` holds: a tray start's countdown in the
-/// job's colour, or a run's badge in its corner, each while it is switched
-/// on; nothing otherwise, a start waiting for its keys or its devices
-/// included.
-fn wanted(view: &View) -> Option<Wanted> {
-    let on_screen = &view.on_screen;
-    if let Some((seconds, colour)) = digits::countdown(view.activity) {
-        return on_screen.countdown.then(|| Wanted::Countdown {
-            label: Label::of(seconds),
-            colour,
-        });
-    }
-    let badge = badge::of(view.activity, on_screen)?;
-    Some(Wanted::Badge {
-        badge,
-        corner: on_screen.corner,
-    })
 }
 
 /// Why a show's connection ended.

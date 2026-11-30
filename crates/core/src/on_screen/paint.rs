@@ -8,9 +8,9 @@
 //!   white mark, each pixel sampled 4 by 4 times, as the tray icon's tile
 //!   is: at its size, a fraction of a millisecond (0005).
 
-use auto_clicker_core::badge::{self, Badge};
-use auto_clicker_core::digits::{Label, Point, Rect, Rgb, Size};
-use auto_clicker_core::tile::{self, Tile};
+use crate::badge::{self, Badge};
+use crate::digits::{Label, Point, Rect, Rgb, Size};
+use crate::tile::{self, Tile};
 
 use super::fit::Fit;
 
@@ -21,14 +21,14 @@ const WHITE: [u8; 4] = [0xff; 4];
 
 /// Pixels in ARGB8888, premultiplied, little endian: blue, green, red,
 /// alpha in memory, `width * 4` bytes a row.
-pub(crate) struct Picture {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) bytes: Vec<u8>,
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub bytes: Vec<u8>,
 }
 
 /// `label` in `colour` with its outline, centred in a buffer of `size`.
-pub(crate) fn number(label: &Label, colour: Rgb, size: Fit) -> Picture {
+pub fn number(label: &Label, colour: Rgb, size: Fit) -> Picture {
     let (lit, outline) = shapes(label, size);
     let mut picture = Picture::clear(size.width, size.height);
     let Rgb(r, g, b) = colour;
@@ -42,7 +42,7 @@ pub(crate) fn number(label: &Label, colour: Rgb, size: Fit) -> Picture {
 }
 
 /// `badge` filling a buffer of `size`, square: its tile, and the mark on it.
-pub(crate) fn badge(badge: Badge, size: Fit) -> Picture {
+pub fn badge(badge: Badge, size: Fit) -> Picture {
     let mut picture = Picture::clear(size.width, size.height);
     // At most BADGE_MOST: exact as floats.
     let side = size.width.min(size.height) as f32;
@@ -76,7 +76,7 @@ pub(crate) fn badge(badge: Badge, size: Fit) -> Picture {
 }
 
 /// The digits' rectangles and their outline's, centred in `size`.
-pub(crate) fn shapes(label: &Label, size: Fit) -> (Vec<Rect>, Vec<Rect>) {
+pub fn shapes(label: &Label, size: Fit) -> (Vec<Rect>, Vec<Rect>) {
     // At most MAX_SIDE: exact as floats.
     let picture = Size {
         width: size.width as f32,
@@ -119,12 +119,12 @@ impl Picture {
 
 #[cfg(test)]
 mod tests {
-    use auto_clicker_core::badge::Mark;
-    use auto_clicker_core::config::Corner;
-    use auto_clicker_core::digits::{CLICKING, RECORDING};
+    use crate::badge::Mark;
+    use crate::config::Corner;
+    use crate::digits::{CLICKING, RECORDING};
 
     use super::*;
-    use crate::display::fit::Place;
+    use crate::on_screen::fit::Place;
 
     fn size(width: u32, height: u32, characters: u32) -> Fit {
         Fit {

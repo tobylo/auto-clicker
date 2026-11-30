@@ -80,7 +80,8 @@ About 1,500 added lines each.
 | WN09b | Recording on Windows: raw input while recording, positions, the recording's local time, the scan codes WN08 left | WN09 |
 | WN10 | The settings window on Windows: its pipes, the renderer, hotkey capture in the window | WN08, WN09 |
 | WN10b | The fixed-point picker on Windows, and saves that register the new hotkeys before letting go of the old | WN10 |
-| WN11 | The on-screen display on Windows | WN09 |
+| WN11a | The on-screen display's drawing in core, shared with Windows: split from WN11 for size | WN09 |
+| WN11 | The on-screen display on Windows | WN09, WN11a |
 | WN12 | Install, upgrade and uninstall script, guide and README for Windows | WN06d, WN09b, WN10, WN10b, WN11 |
 | WN13 | The owner's Windows 11 test PC: the VM's desktop runner, autologon and a `pc` command on the dev box, for measurements that need real hardware | WN01 |
 | WN14 | What a mouse button's `SendInput` waits on in its slow spells on real hardware, whether the program can avoid it, and so whether 10 ms clicks meet C02's bound there; done as an investigation ([0008](../../decisions/0008-button-sendinput-waits-for-dwm.md)), with the shorter spells handed to WN15 | WN06c |

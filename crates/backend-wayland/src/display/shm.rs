@@ -14,8 +14,8 @@ use wayland_client::QueueHandle;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_shm::{self, WlShm};
 
-use super::paint::Picture;
 use crate::client::Client;
+use auto_clicker_core::on_screen::paint::Picture;
 
 /// The anonymous file's name, which only `/proc` shows.
 const NAME: &str = "auto-clicker-on-screen";
