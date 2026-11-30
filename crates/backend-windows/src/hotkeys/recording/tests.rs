@@ -963,7 +963,17 @@ fn every_key_the_program_can_send_is_heard_as_itself_in_raw_input() {
 #[ignore = "needs the owner to move a real mouse: run on the owner's PC through `pc run`"]
 fn a_real_mouses_motion_is_heard_as_relative_motion() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let reading = Reading::start(false, Some(11));
+    // No window of the test's own in front: raw input reads the mouse
+    // behind any window, and the owner's moving it would take the click
+    // that brings one forward.
+    let (thread, _) = started();
+    let (sink, record, got) = sinks();
+    let reading = thread.remote().read_hotkeys(rare(), own(), sink).unwrap();
+    until(&got, |got| {
+        matches!(got, Got::Hotkey(HotkeyEvent::Status(_)))
+    });
+    reading.record(Some((11, record))).unwrap();
+    until(&got, is_held);
     println!("move the mouse now, for up to a minute");
     // Nothing here injects motion: what comes is the mouse's own.
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -971,7 +981,7 @@ fn a_real_mouses_motion_is_heard_as_relative_motion() {
     let mut travelled = 0i64;
     while moves < 50 && Instant::now() < deadline {
         if let Ok(Got::Heard(11, Heard::Motion { dx, dy })) =
-            reading.got.recv_timeout(Duration::from_millis(100))
+            got.recv_timeout(Duration::from_millis(100))
         {
             moves += 1;
             travelled += i64::from(dx.abs()) + i64::from(dy.abs());
@@ -979,5 +989,6 @@ fn a_real_mouses_motion_is_heard_as_relative_motion() {
     }
     println!("{moves} moves, {travelled} counts in all");
     assert!(moves >= 50, "only {moves} relative moves were heard");
-    reading.end();
+    drop(reading);
+    thread.quit_and_join(JOIN).unwrap();
 }
