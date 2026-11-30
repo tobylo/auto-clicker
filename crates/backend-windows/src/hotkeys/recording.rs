@@ -17,7 +17,8 @@ use auto_clicker_core::message::Quoted;
 use auto_clicker_core::recording::{Heard, HeldNow, KeyInput};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+    GetAsyncKeyState, VK_DECIMAL, VK_LBUTTON, VK_MBUTTON, VK_NUMPAD0, VK_RBUTTON, VK_XBUTTON1,
+    VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_DOWN, RI_MOUSE_BUTTON_5_UP,
@@ -163,7 +164,8 @@ fn buttons(flags: u32) -> impl Iterator<Item = Heard> {
 /// (Enter and keypad Enter; Home, End, the arrows, Page Up and Down,
 /// Insert and Delete and their keypad keys) is unsure while that virtual
 /// key is down, since the state cannot say which is: the recorder keeps
-/// what it heard of it.
+/// what it heard of it. A keypad key held with NumLock on is down under its
+/// own virtual key ([`number_key`]), so it is sure.
 fn held(own: &Table) -> HeldNow {
     let keys: Vec<_> = keys::sendable()
         .filter(|&key| read_back(key))
@@ -175,10 +177,15 @@ fn held(own: &Table) -> HeldNow {
         *count = count.saturating_add(1);
     }
     let alone = |vk: u16| sharing.get(&vk) == Some(&1);
+    // Each key held, and whether the state is sure it is that key.
     let (sure, unsure): (Vec<_>, Vec<_>) = keys
         .iter()
-        .filter(|&&(key, vk)| down(vk) && !own.owes(Held::Key(key)))
-        .partition(|&&(_, vk)| alone(vk));
+        .filter_map(|&(key, vk)| match number_key(key).is_some_and(down) {
+            true => Some((key, true)),
+            false => down(vk).then(|| (key, alone(vk))),
+        })
+        .filter(|&(key, _)| !own.owes(Held::Key(key)))
+        .partition(|&(_, sure)| sure);
     let buttons = BUTTONS
         .iter()
         .filter(|&&(_, _, button, vk)| down(vk) && !own.owes(Held::Button(button)))
@@ -191,6 +198,20 @@ fn held(own: &Table) -> HeldNow {
             .collect(),
         unsure: unsure.iter().map(|(key, _)| key.code()).collect(),
     }
+}
+
+/// The virtual key a keypad key is down under while NumLock is on, by its
+/// code: `VK_NUMPAD0` to `VK_NUMPAD9`, and `VK_DECIMAL` for the dot.
+fn number_key(key: Key) -> Option<u16> {
+    let digit = match key.code() {
+        82 => 0,
+        79..=81 => key.code() - 78,
+        75..=77 => key.code() - 71,
+        71..=73 => key.code() - 64,
+        83 => return Some(VK_DECIMAL),
+        _ => return None,
+    };
+    Some(VK_NUMPAD0 + digit)
 }
 
 /// Whether raw input reports `key` as itself.

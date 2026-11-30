@@ -79,6 +79,21 @@ fn a_mouse_event_is_heard_motion_first_then_its_buttons_then_whole_notches() {
 }
 
 #[test]
+fn a_keypad_key_is_down_under_its_number_while_numlock_is_on() {
+    let number = |name| number_key(Key::from_name(name).unwrap());
+    let digits = [
+        "kp0", "kp1", "kp2", "kp3", "kp4", "kp5", "kp6", "kp7", "kp8", "kp9",
+    ];
+    for (n, name) in (0..).zip(digits) {
+        assert_eq!(number(name), Some(VK_NUMPAD0 + n), "{name}");
+    }
+    assert_eq!(number("kpdot"), Some(VK_DECIMAL));
+    for name in ["home", "kpminus", "kpplus", "kpenter", "7"] {
+        assert_eq!(number(name), None, "{name}");
+    }
+}
+
+#[test]
 fn the_wheel_keeps_what_falls_short_of_a_notch_either_way() {
     let mut recording = recording();
     let turn =
@@ -538,6 +553,86 @@ fn what_the_user_holds_is_read_at_the_start_and_again_after_a_device_goes() {
         .unwrap();
     let again = until(&reading.got, is_held);
     assert!(!held_at(&again).contains(&f24));
+    reading.end();
+}
+
+/// Whether NumLock is on.
+#[allow(unsafe_code)]
+fn numlock_on() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_NUMLOCK};
+    // SAFETY: plain call. The low bit says the key is toggled on.
+    unsafe { GetKeyState(i32::from(VK_NUMLOCK)) & 1 != 0 }
+}
+
+/// Taps NumLock.
+fn tap_numlock() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_NUMLOCK;
+    let numlock = Code::Virtual(VK_NUMLOCK);
+    send(&[
+        key_input(numlock, PressState::Down, By::Another),
+        key_input(numlock, PressState::Up, By::Another),
+    ]);
+}
+
+/// Puts NumLock back as it was, and lets go of keypad 7, when dropped.
+struct Keypad {
+    numlock: bool,
+}
+
+/// Keypad 7, which shares its scan code's virtual key with Home.
+const KP7: Code = Code::Scan {
+    scan: 0x47,
+    extended: false,
+};
+
+impl Drop for Keypad {
+    fn drop(&mut self) {
+        send(&[key_input(KP7, PressState::Up, By::Another)]);
+        if numlock_on() != self.numlock {
+            tap_numlock();
+        }
+    }
+}
+
+#[test]
+#[ignore = "holds a keypad key with NumLock on in the desktop: run in the WN01 VM through `vm run`"]
+fn a_keypad_key_held_with_numlock_on_is_read_as_held() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _keypad = Keypad {
+        numlock: numlock_on(),
+    };
+    if !numlock_on() {
+        tap_numlock();
+    }
+    let deadline = Instant::now() + ARRIVAL;
+    while !numlock_on() {
+        assert!(Instant::now() < deadline, "NumLock stayed off");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    send(&[key_input(KP7, PressState::Down, By::Another)]);
+    let reading = Reading::start(false, Some(3));
+    reading
+        .thread
+        .remote()
+        .post(
+            WM_INPUT_DEVICE_CHANGE,
+            usize::try_from(GIDC_REMOVAL).unwrap(),
+            0,
+        )
+        .unwrap();
+    let again = until(&reading.got, is_held);
+    let kp7 = key_code("kp7");
+    match again.last() {
+        Some(Got::Heard(3, Heard::Held(held))) => {
+            assert!(
+                held.down.contains(&kp7),
+                "{:?} {:?}",
+                held.down,
+                held.unsure
+            );
+        }
+        _ => panic!("no held state"),
+    }
     reading.end();
 }
 
