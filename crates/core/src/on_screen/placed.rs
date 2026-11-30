@@ -14,7 +14,9 @@
 //!   change of the screens, which reads the monitors again and draws on
 //!   all: the monitors carry no identity, so a monitor replaced by another
 //!   reads as one resized, and drawing on all retries each as O3 asks for
-//!   a screen added or removed.
+//!   a screen added or removed. Readings that are equal draw nothing: a
+//!   monitor replaced by one of the same rectangle and DPI would draw the
+//!   same, and a display window's own notice of a new DPI redraws nothing.
 //! - **Bounded (O8).** At most [`MAX_OUTPUTS`] monitors show; a size or a
 //!   scale past [`fit`](super::fit)'s limits leaves that monitor without it.
 

@@ -94,7 +94,9 @@ pub trait Shows {
     ///
     /// # Errors
     /// [`io::ErrorKind::NotConnected`] once it is gone for good; anything
-    /// else is tried again at the next change.
+    /// else is tried again at the next change. The display removes what it
+    /// shows when it ends, so a hide that fails as the controller goes
+    /// leaves nothing behind (O7).
     fn show(&self, wanted: Option<Wanted>) -> io::Result<()>;
 }
 
