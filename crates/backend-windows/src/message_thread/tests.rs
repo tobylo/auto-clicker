@@ -420,7 +420,7 @@ fn content_on_a_gone_window_is_not_kept() {
     let (thread, _received) = started();
     let remote = thread.remote();
     // Content the window never took before it went: dropped with it.
-    remote.0.tray.fill(content("never taken"));
+    remote.0.tray.fill_on_its_way(content("never taken"));
     thread.quit_and_join(ARRIVAL).unwrap();
     assert!(!remote.0.tray.waiting());
     for _ in 0..2 {

@@ -49,8 +49,8 @@ fn what_waits_in_the_slot_is_replaced_nothing_included_and_goes_with_the_window(
     let (thread, _received) = started();
     let remote = thread.remote();
     let slot = &remote.on_screen().slot;
-    // Filled without a post: the window's end empties it.
-    slot.fill(Some(countdown(3)));
+    // Filled with no post really on its way: the window's end empties it.
+    slot.fill_on_its_way(Some(countdown(3)));
     thread.quit_and_join(JOIN).unwrap();
     assert!(!slot.waiting());
     // Something waiting is taken in time: the next only replaces it and

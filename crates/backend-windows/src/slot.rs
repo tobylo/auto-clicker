@@ -93,6 +93,15 @@ impl<T> Slot<T> {
         slot.missed = true;
     }
 
+    /// Puts `content` in the slot as if its post were on its way, so only
+    /// that post, or the window's end, takes it.
+    #[cfg(test)]
+    pub(crate) fn fill_on_its_way(&self, content: T) {
+        let mut slot = self.held();
+        slot.content = Some(content);
+        slot.missed = false;
+    }
+
     /// Whether content waits.
     #[cfg(test)]
     pub(crate) fn waiting(&self) -> bool {
