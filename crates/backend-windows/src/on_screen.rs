@@ -3,10 +3,11 @@
 //! corner of each, drawn as on Linux (core's `on_screen`).
 //!
 //! - **The message thread owns it (M5 decision 4, O1).** The runtime hands
-//!   over what should show through one slot, with one post on its way at
-//!   most, so what it gives meanwhile replaces what waits and nothing the
-//!   controller does waits on the display (O2). The thread tells nothing
-//!   back.
+//!   over what should show through one slot ([`crate::slot`]), so what
+//!   it gives meanwhile replaces what waits, nothing the controller does
+//!   waits on the display (O2), and what it gives is taken even when
+//!   Windows refuses the post that wakes the thread: a hide included. The
+//!   thread tells nothing back.
 //! - **Only while something shows (O5, N2).** Each monitor gets a window of
 //!   its own, made when something shows on it and destroyed when nothing
 //!   does, with the foreground hook below; while nothing shows, none of
@@ -30,15 +31,15 @@
 //!   owner should anything else end it.
 //!
 //! The thread's state is taken out while it is used, so a message Windows
-//! sends meanwhile never finds it borrowed: such a message is posted again
-//! and handled once the work in hand is done.
+//! sends meanwhile never finds it borrowed: what it asks for is owed, a
+//! post wakes the thread for it, and the message loop pays it after the
+//! work in hand should Windows refuse that post.
 
 mod surface;
 
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
 
 use auto_clicker_core::on_screen::placed::Placed;
 use auto_clicker_core::on_screen::{Shows, Wanted};
@@ -49,6 +50,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::message_thread::Remote;
 use crate::screens;
+use crate::slot::Slot;
 #[cfg(any(test, feature = "desktop"))]
 pub(crate) use surface::CLASS_PREFIX;
 use surface::Desktop;
@@ -56,17 +58,16 @@ use surface::Desktop;
 /// Posted by [`Remote::show_on_screen`]: what should show waits in the
 /// slot.
 const WM_ON_SCREEN: u32 = WM_APP + 7;
-/// Posted by a display window that heard its monitor's DPI change, and
-/// again for a display change heard while the display was busy: the
-/// monitors are read again.
+/// Posted when the monitors are owed a reading: a display window heard
+/// its monitor's DPI change, or a display change came while the display
+/// was busy.
 const WM_ON_SCREEN_SCREENS: u32 = WM_APP + 8;
 
 /// What the runtime and the message thread share of the display.
 #[derive(Default)]
 pub(crate) struct Shared {
-    /// What should show, not yet taken by the thread: while it is there, a
-    /// post is on its way.
-    slot: Mutex<Option<Option<Wanted>>>,
+    /// What should show, not yet taken by the thread.
+    pub(crate) slot: Slot<Option<Wanted>>,
     /// How many of the display's windows exist, and whether its foreground
     /// hook does: for the tests.
     windows: AtomicUsize,
@@ -75,23 +76,18 @@ pub(crate) struct Shared {
 
 impl Remote {
     /// Shows `wanted` on every monitor, or nothing: the thread takes the
-    /// latest when it gets to it, so what is given meanwhile replaces this,
-    /// and one post is on its way at most.
+    /// latest when it gets to it, so what is given meanwhile replaces
+    /// this, and it posts only when nothing waited.
     ///
     /// # Errors
-    /// The window is gone ([`io::ErrorKind::NotConnected`]), or Windows
-    /// refused the post; nothing is kept then, and the next show posts
-    /// again.
+    /// The window is gone ([`io::ErrorKind::NotConnected`]); nothing is
+    /// kept then, and the next show is told so too.
     pub fn show_on_screen(&self, wanted: Option<Wanted>) -> io::Result<()> {
-        let mut slot = self
-            .on_screen()
+        self.on_screen()
             .slot
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if slot.replace(wanted).is_some() {
-            return Ok(());
-        }
-        self.post(WM_ON_SCREEN, 0, 0).inspect_err(|_| *slot = None)
+            .give(wanted, "on-screen display's content", || {
+                self.post(WM_ON_SCREEN, 0, 0)
+            })
     }
 
     /// How many display windows exist, and whether the foreground hook
@@ -117,6 +113,8 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::new(State::default());
     /// Whether it is in use further up this thread's stack.
     static BUSY: Cell<bool> = const { Cell::new(false) };
+    /// Whether the monitors are owed a reading.
+    static SCREENS_OWED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What shows, and the windows that show it.
@@ -131,16 +129,24 @@ struct State {
 pub(crate) fn answer(hwnd: HWND, message: u32) -> Option<LRESULT> {
     match message {
         WM_ON_SCREEN => {
-            with_state(hwnd, WM_ON_SCREEN, |state| {
+            let ran = with_state(hwnd, |state| {
                 if let Some(wanted) = take_wanted() {
                     state
                         .placed
                         .show(wanted, screens::monitors, &mut state.desktop);
                 }
             });
+            if !ran {
+                // What waits stays in the slot.
+                post(hwnd, WM_ON_SCREEN);
+            }
             Some(0)
         }
         WM_ON_SCREEN_SCREENS => {
+            if !SCREENS_OWED.replace(false) {
+                // Paid already, by the message loop.
+                return Some(0);
+            }
             screens_changed(hwnd);
             // The layout follows a DPI change the message window did not
             // hear itself.
@@ -158,55 +164,54 @@ pub(crate) fn answer(hwnd: HWND, message: u32) -> Option<LRESULT> {
 /// first. Windows destroys owned windows with their owner, should this be
 /// skipped.
 pub(crate) fn end(hwnd: HWND) {
-    with_state(hwnd, 0, |state| {
+    with_state(hwnd, |state| {
         state.placed.show(None, || None, &mut state.desktop);
     });
     surface::unregister_class();
 }
 
-/// Drops what waits in the slot once the window is gone: no message will
-/// take it, and the next show is told the window is gone.
-pub(crate) fn forget(remote: &Remote) {
-    *remote
-        .on_screen()
-        .slot
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = None;
+/// What the message loop owes the display between messages
+/// ([`crate::message_thread`]): content left waiting by a post Windows
+/// refused, and the monitors' reading.
+pub(crate) fn owed(remote: &Remote) -> impl Iterator<Item = u32> {
+    let content = remote.on_screen().slot.waiting().then_some(WM_ON_SCREEN);
+    let screens = SCREENS_OWED.get().then_some(WM_ON_SCREEN_SCREENS);
+    content.into_iter().chain(screens)
+}
+
+/// The monitors are owed a reading: the message loop pays it after the
+/// message in hand, or the post to `hwnd` once the thread gets to it.
+fn owe_screens(hwnd: HWND) {
+    SCREENS_OWED.set(true);
+    post(hwnd, WM_ON_SCREEN_SCREENS);
 }
 
 /// The monitors are read again while something shows.
 fn screens_changed(hwnd: HWND) {
-    with_state(hwnd, WM_ON_SCREEN_SCREENS, |state| {
+    let ran = with_state(hwnd, |state| {
         state
             .placed
             .screens_changed(screens::monitors, &mut state.desktop);
     });
+    if !ran {
+        owe_screens(hwnd);
+    }
 }
 
 /// What the runtime last gave, if it is waiting.
 fn take_wanted() -> Option<Option<Wanted>> {
     let mut taken = None;
-    Remote::on_thread(|remote| {
-        taken = remote
-            .on_screen()
-            .slot
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-    });
+    Remote::on_thread(|remote| taken = remote.on_screen().slot.take());
     taken
 }
 
 /// Runs `with` on the display's state, taken out so nothing Windows sends
-/// meanwhile finds it borrowed; when it is in use further up the stack,
-/// `again` (if any) is posted to the message window instead, and handled
-/// once that use is done. What exists is then told to the tests' counts.
-fn with_state(hwnd: HWND, again: u32, with: impl FnOnce(&mut State)) {
+/// meanwhile finds it borrowed; `false` when it is in use further up the
+/// stack, and `with` did not run. What exists is then told to the tests'
+/// counts.
+fn with_state(hwnd: HWND, with: impl FnOnce(&mut State)) -> bool {
     if BUSY.replace(true) {
-        if again != 0 {
-            post(hwnd, again);
-        }
-        return;
+        return false;
     }
     let mut state = STATE.take();
     state.desktop.owner = hwnd;
@@ -219,10 +224,12 @@ fn with_state(hwnd: HWND, again: u32, with: impl FnOnce(&mut State)) {
         shared.windows.store(windows, Ordering::Release);
         shared.hooked.store(hooked, Ordering::Release);
     });
+    true
 }
 
 /// Posts `message` to the message window `hwnd`; one Windows refuses (its
-/// queue is full) is logged, and the next change catches up.
+/// queue is full) is logged, and the message loop pays what it was for
+/// after the message in hand.
 #[allow(unsafe_code)]
 fn post(hwnd: HWND, message: u32) {
     // SAFETY: `hwnd` is this thread's live message window; the message

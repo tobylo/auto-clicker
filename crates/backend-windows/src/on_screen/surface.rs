@@ -25,7 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
-use super::{WM_ON_SCREEN_SCREENS, post};
+use super::owe_screens;
 use crate::message::wide;
 
 /// Topmost, layered with a picture of its own, passing every click to the
@@ -401,8 +401,9 @@ impl Drop for Section {
     }
 }
 
-/// The windows' procedure: a DPI change of the monitor a window is on has
-/// the monitors read again; the rest is Windows'. A panic is not let out.
+/// The windows' procedure: a DPI change of the monitor a window is on
+/// owes the monitors a reading; the rest is Windows'. A panic is not let
+/// out.
 #[allow(unsafe_code)]
 unsafe extern "system" fn procedure(
     hwnd: HWND,
@@ -415,7 +416,7 @@ unsafe extern "system" fn procedure(
             // SAFETY: any window may be asked for its owner.
             let owner = unsafe { GetWindow(hwnd, GW_OWNER) };
             if !owner.is_null() {
-                post(owner, WM_ON_SCREEN_SCREENS);
+                owe_screens(owner);
             }
             0
         })

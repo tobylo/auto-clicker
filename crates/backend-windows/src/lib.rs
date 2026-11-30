@@ -30,6 +30,7 @@ mod run_timer;
 mod screens;
 mod session;
 pub mod settings_window;
+mod slot;
 mod spawn;
 mod tray;
 pub mod watchdog;

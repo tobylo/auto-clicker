@@ -13,7 +13,7 @@ use auto_clicker_core::config::Corner;
 use auto_clicker_core::digits::{CLICKING, Label, RECORDING};
 use auto_clicker_core::on_screen::placed::{self, Drawing, Monitor};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WM_NULL, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use super::*;
@@ -44,33 +44,30 @@ fn badge(corner: Corner) -> Wanted {
     }
 }
 
-fn slot(remote: &Remote) -> std::sync::MutexGuard<'_, Option<Option<Wanted>>> {
-    remote.on_screen().slot.lock().unwrap()
-}
-
 #[test]
 fn what_waits_in_the_slot_is_replaced_nothing_included_and_goes_with_the_window() {
     let (thread, _received) = started();
     let remote = thread.remote();
+    let slot = &remote.on_screen().slot;
     // Filled without a post: the window's end empties it.
-    *slot(&remote) = Some(Some(countdown(3)));
+    slot.fill(Some(countdown(3)));
     thread.quit_and_join(JOIN).unwrap();
-    assert!(slot(&remote).is_none());
-    // Something waiting means a post is on its way: the next only
-    // replaces it and posts nothing, which here, to a window that is gone,
-    // would fail. Nothing to show is content too.
-    *slot(&remote) = Some(Some(countdown(3)));
+    assert!(!slot.waiting());
+    // Something waiting is taken in time: the next only replaces it and
+    // posts nothing, which here, to a window that is gone, would fail.
+    // Nothing to show is content too.
+    slot.fill(Some(countdown(3)));
     remote.show_on_screen(None).unwrap();
-    assert_eq!(slot(&remote).take(), Some(None));
-    *slot(&remote) = Some(None);
+    assert_eq!(slot.take(), Some(None));
+    slot.fill(None);
     remote.show_on_screen(Some(countdown(2))).unwrap();
-    assert_eq!(slot(&remote).take(), Some(Some(countdown(2))));
+    assert_eq!(slot.take(), Some(Some(countdown(2))));
     // With nothing waiting it posts, which fails on a gone window and keeps
     // nothing, so the next one says so too.
     for wanted in [None, Some(badge(Corner::TopLeft))] {
         let err = remote.show_on_screen(wanted).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotConnected);
-        assert!(slot(&remote).is_none());
+        assert!(!slot.waiting());
     }
 }
 
@@ -267,6 +264,26 @@ fn a_topmost_window_activated_later_is_covered_again_without_taking_its_focus() 
         windows.iter().all(|w| w.above(&under)).then_some(())
     });
     assert!(under.in_front());
+    thread.quit_and_join(JOIN).unwrap();
+}
+
+#[test]
+#[ignore = "shows the display on the desktop: run in the WN01 VM through `vm run`"]
+fn a_hide_whose_post_windows_refused_is_taken_after_the_next_message() {
+    let monitors = monitors();
+    let (thread, _received) = started();
+    let remote = thread.remote();
+    let wanted = badge(Corner::TopRight);
+    remote.show_on_screen(Some(wanted.clone())).unwrap();
+    shows(&wanted, &monitors);
+    // The stop's hide, left in the slot as a refused post leaves it; any
+    // other message then wakes the thread, as a full queue's would.
+    remote.on_screen().slot.fill(None);
+    remote.post(WM_NULL, 0, 0).unwrap();
+    until("no display window", || {
+        display_windows(Process::this()).is_empty().then_some(())
+    });
+    assert_eq!(remote.on_screen_exists(), (0, false));
     thread.quit_and_join(JOIN).unwrap();
 }
 
