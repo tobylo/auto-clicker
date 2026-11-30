@@ -12,6 +12,7 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{CLR_INVALID, GetDC, GetPixel, ReleaseDC};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{GR_GDIOBJECTS, GetCurrentProcess, GetGuiResources};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GW_HWNDNEXT,
     GWL_EXSTYLE, GetClassNameW, GetForegroundWindow, GetMessageW, GetTopWindow, GetWindow,
@@ -135,6 +136,13 @@ pub fn colour_at(at: Point) -> Option<(u8, u8, u8)> {
         let [red, green, blue, _] = colour.to_le_bytes();
         (red, green, blue)
     })
+}
+
+/// How many GDI objects this process holds.
+#[allow(unsafe_code)]
+pub fn gdi_objects() -> u32 {
+    // SAFETY: the pseudo handle of this process, which needs no closing.
+    unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) }
 }
 
 /// A window of the test's own, on a thread of its own until dropped,

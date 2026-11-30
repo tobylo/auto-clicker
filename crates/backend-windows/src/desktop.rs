@@ -35,7 +35,7 @@ mod front;
 mod screen;
 mod windows;
 
-pub use display::{DisplayWindow, Under, colour_at, display_windows};
+pub use display::{DisplayWindow, Under, colour_at, display_windows, gdi_objects};
 pub use front::Front;
 pub use screen::{DisplayMode, display_sizes, pointer, screen_size};
 pub use windows::{Window, windows_of};

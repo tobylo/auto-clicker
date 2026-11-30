@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::*;
 use crate::desktop::{
     self, Area, Button, DisplayMode, DisplayWindow, Point, Process, Under, colour_at,
-    display_sizes, display_windows, screen_size,
+    display_sizes, display_windows, gdi_objects, screen_size,
 };
 use crate::dpi::become_per_monitor_aware;
 use crate::message_thread::tests::{ARRIVAL, JOIN, started};
@@ -293,6 +293,34 @@ fn a_hide_whose_post_windows_refused_is_taken_after_the_next_message() {
         display_windows(Process::this()).is_empty().then_some(())
     });
     exist(&remote, (0, false));
+    thread.quit_and_join(JOIN).unwrap();
+}
+
+#[test]
+#[ignore = "shows the display on the desktop: run in the WN01 VM through `vm run`"]
+fn a_countdown_that_ticks_keeps_no_drawing_behind() {
+    let monitors = monitors();
+    let (thread, _received) = started();
+    let remote = thread.remote();
+    let hidden = |remote: &Remote| {
+        remote.show_on_screen(None).unwrap();
+        exist(remote, (0, false));
+    };
+    // Once shown and hidden, so what Windows keeps for the first is held.
+    remote.show_on_screen(Some(countdown(5))).unwrap();
+    shows(&countdown(5), &monitors);
+    hidden(&remote);
+    let before = gdi_objects();
+    for seconds in (1..60).rev() {
+        remote.show_on_screen(Some(countdown(seconds))).unwrap();
+        // Taken, so the next is drawn too rather than replacing it.
+        until("the tick taken", || {
+            (!remote.on_screen().slot.waiting()).then_some(())
+        });
+    }
+    hidden(&remote);
+    let after = gdi_objects();
+    assert!(after <= before + 4, "{before} GDI objects, then {after}");
     thread.quit_and_join(JOIN).unwrap();
 }
 
