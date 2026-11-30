@@ -212,10 +212,12 @@ impl Drop for Under {
         let posted = unsafe { PostMessageW(self.hwnd(), WM_CLOSE_UNDER, 0, 0) } != 0;
         // Joined only once it said it is done, within a bound: a thread
         // stalled in Windows is left to end with the process, so a failing
-        // test still reports.
+        // test still reports, and a passing one fails for it.
         let done = posted && self.ended.recv_timeout(CLOSE).is_ok();
         if let Some(thread) = self.thread.take().filter(|_| done) {
             let _ = thread.join();
+        } else if !std::thread::panicking() {
+            panic!("the window under did not close within {CLOSE:?}");
         }
     }
 }
