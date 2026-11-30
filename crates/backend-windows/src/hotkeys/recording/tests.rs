@@ -675,6 +675,62 @@ fn one_recording_after_another_reads_for_the_second_with_the_mouse() {
     reading.end();
 }
 
+/// Lets go of the left button when dropped.
+struct LeftUp;
+
+impl Drop for LeftUp {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_LEFTUP;
+        send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0, By::Another)]);
+    }
+}
+
+#[test]
+#[ignore = "sends input into the desktop: run in the WN01 VM through `vm run`"]
+fn a_held_read_after_the_programs_release_comes_after_what_was_queued_with_it() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_LEFTDOWN;
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = Reading::start(false, Some(6));
+    let _up = LeftUp;
+    let f23 = Code::Scan {
+        scan: 0x6e,
+        extended: false,
+    };
+    // One batch, all queued before the thread reads the first: the
+    // program lets go of F23, then the user taps F24 and holds Left.
+    let [f24_down, f24_up] = f24_tap(By::Another);
+    send(&[
+        key_input(f23, PressState::Up, By::Program),
+        f24_down,
+        f24_up,
+        mouse_input(MOUSEEVENTF_LEFTDOWN, 0, By::Another),
+    ]);
+    let (f24, left) = (key_code("f24"), Button::Left.code());
+    let mut all = until(
+        &reading.got,
+        |got| matches!(got, Got::Heard(6, Heard::Key(input)) if input.code == left),
+    );
+    all.extend(arrived(&reading.got, Duration::from_millis(300)));
+    let shown_all: Vec<String> = all.iter().map(shown).collect();
+    assert_eq!(
+        keys_heard(&all),
+        [(f24, true), (f24, false), (left, true)],
+        "{shown_all:#?}"
+    );
+    // No held read shows Left down before its press was heard, and one
+    // came after the program's release.
+    let pressed_at = all
+        .iter()
+        .position(|got| matches!(got, Got::Heard(6, Heard::Key(input)) if input.code == left))
+        .unwrap();
+    let early = all[..pressed_at]
+        .iter()
+        .any(|got| matches!(got, Got::Heard(_, Heard::Held(held)) if held.down.contains(&left)));
+    assert!(!early, "{shown_all:#?}");
+    assert!(all.iter().any(is_held), "{shown_all:#?}");
+    reading.end();
+}
+
 #[test]
 #[ignore = "reads raw input on a message thread: run in the WN01 VM through `vm run`"]
 fn an_event_that_cannot_be_read_has_what_is_held_read_again() {
