@@ -419,8 +419,9 @@ fn a_raw_firing_from_the_hotkeys_own_repeat_is_the_same_press_and_an_earlier_one
         heard_key(f7, false, None, 650),
     ];
     let mut times = vec![200, 600, 600, 650];
-    assert!(same_press(&mut sent, &mut times, 100, stop));
-    // The repeat's press is out; its event stands.
+    // The repeat's press is out, and where it was bounds the hotkey's;
+    // its event stands.
+    assert_eq!(same_press(&mut sent, &mut times, 100, stop), Some(1));
     assert_eq!(
         shown_sent(&sent),
         ["45 true false", "Fired(ToggleRecording)", "65 false false"]
@@ -429,12 +430,12 @@ fn a_raw_firing_from_the_hotkeys_own_repeat_is_the_same_press_and_an_earlier_one
     // A firing heard before the hotkey's own time is another press.
     let mut sent = vec![heard_key(f7, true, Some(stop), 50), fired_event(stop)];
     let mut times = vec![50, 50];
-    assert!(!same_press(&mut sent, &mut times, 100, stop));
+    assert_eq!(same_press(&mut sent, &mut times, 100, stop), None);
     assert_eq!(sent.len(), 2);
     // Another action's firing is not this one's.
     let mut sent = vec![fired_event(Action::ToggleClicking)];
     let mut times = vec![600];
-    assert!(!same_press(&mut sent, &mut times, 100, stop));
+    assert_eq!(same_press(&mut sent, &mut times, 100, stop), None);
 }
 
 #[test]
@@ -462,4 +463,28 @@ fn the_recordings_press_goes_before_the_controllers_event() {
         shown_sent(&sent)[1..3],
         ["65 true true", "Fired(ToggleRecording)"]
     );
+}
+
+#[test]
+fn a_hotkeys_press_never_goes_after_where_its_repeat_fired() {
+    let stop = Action::ToggleRecording;
+    let binding = Binding::parse("F7").unwrap();
+    let (f7, x) = (binding.key().code(), 45);
+    let press = || heard_key(f7, true, Some(stop), 100);
+    // In one tick: F7's repeat fired (taken out at index 0), then X, then
+    // F7 up. By the tick alone it would go before F7's release, after X.
+    let mut sent = vec![
+        heard_key(x, true, None, 100),
+        heard_key(x, false, None, 100),
+        heard_key(f7, false, None, 100),
+    ];
+    place(&mut sent, &[100; 3], (100, 0), press(), binding);
+    assert_eq!(shown_sent(&sent)[0], format!("{f7} true true"));
+    // With no bound, the tick's rule stands.
+    let mut sent = vec![
+        heard_key(x, true, None, 100),
+        heard_key(f7, false, None, 100),
+    ];
+    place(&mut sent, &[100; 2], (100, 2), press(), binding);
+    assert_eq!(shown_sent(&sent)[1], format!("{f7} true true"));
 }
