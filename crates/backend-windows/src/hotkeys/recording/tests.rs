@@ -139,10 +139,14 @@ fn a_read_taken_while_input_waited_presses_nothing() {
 
 #[test]
 fn a_key_with_no_virtual_key_is_always_unsure() {
-    // Katakana (93) comes with no virtual key on a US layout: no state.
+    // Which keys have none follows the layout: on a US one, the IME keys
+    // and Yen (Katakana is 93).
     let held = held_in(&Table::private(), true);
-    assert!(held.unsure.contains(&93), "{:?}", held.unsure);
-    assert!(!held.down.contains(&93));
+    let unmapped = keys::sendable().filter(|&key| read_back(key) && virtual_key(key).is_none());
+    for key in unmapped {
+        assert!(held.unsure.contains(&key.code()), "{:?}", held.unsure);
+        assert!(!held.down.contains(&key.code()));
+    }
 }
 
 #[test]
@@ -666,12 +670,25 @@ fn what_the_user_holds_is_read_at_the_start_and_again_after_a_device_goes() {
 /// Windows maps to keypad 7's scan code; NumLock itself is left alone.
 const NUMPAD7: Code = Code::Virtual(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_NUMPAD7);
 
-/// Lets go of `key` when dropped.
-struct KeyUp(Code);
+/// Lets go of its key when dropped, unless disarmed.
+struct KeyUp(Option<Code>);
+
+impl KeyUp {
+    fn new(key: Code) -> KeyUp {
+        KeyUp(Some(key))
+    }
+
+    /// The key came up as it should: nothing to let go of.
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
 
 impl Drop for KeyUp {
     fn drop(&mut self) {
-        send_up(&[key_input(self.0, PressState::Up, By::Another)]);
+        if let Some(key) = self.0 {
+            send_up(&[key_input(key, PressState::Up, By::Another)]);
+        }
     }
 }
 
@@ -694,7 +711,7 @@ fn last_held(all: &[Got], id: u64) -> HeldNow {
 #[ignore = "holds a keypad key in the desktop: run in the WN01 VM through `vm run`"]
 fn a_keypad_key_held_with_numlock_on_is_read_as_held() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let _up = KeyUp(NUMPAD7);
+    let _up = KeyUp::new(NUMPAD7);
     let reading = Reading::start(false, None);
     send(&[key_input(NUMPAD7, PressState::Down, By::Another)]);
     reading.record(Some(3));
@@ -713,7 +730,7 @@ fn a_key_that_shares_its_virtual_key_is_unsure_with_its_twin() {
         scan: 0x1c,
         extended: false,
     };
-    let _up = KeyUp(enter);
+    let _up = KeyUp::new(enter);
     let reading = Reading::start(false, None);
     send(&[key_input(enter, PressState::Down, By::Another)]);
     reading.record(Some(3));
@@ -954,8 +971,11 @@ fn every_key_the_program_can_send_is_heard_as_itself_in_raw_input() {
     let mut sent = Vec::new();
     for &key in &keys {
         for _ in 0..taps(key) {
+            // Let go of it only if the test fails before its release.
+            let mut held = KeyUp::new(code(key).unwrap());
             sent.push((tap(key, PressState::Down), true));
             sent.push((tap(key, PressState::Up), false));
+            held.disarm();
             std::thread::sleep(Duration::from_millis(5));
         }
     }
