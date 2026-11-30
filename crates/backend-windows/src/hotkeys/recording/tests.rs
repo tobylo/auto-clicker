@@ -316,12 +316,24 @@ fn mouse_input(flags: u32, amount: i32, by: By) -> INPUT {
     }
 }
 
-#[allow(unsafe_code)]
 fn send(inputs: &[INPUT]) {
-    let count = u32::try_from(inputs.len()).unwrap();
-    let size = i32::try_from(size_of::<INPUT>()).unwrap();
+    assert_eq!(sent(inputs), inputs.len(), "Windows refused input");
+}
+
+/// Sends `inputs` from a cleanup guard: a release Windows refuses there
+/// must not panic again while a failed test unwinds.
+fn send_up(inputs: &[INPUT]) {
+    let _ = sent(inputs);
+}
+
+/// How many of `inputs` Windows took.
+#[allow(unsafe_code)]
+fn sent(inputs: &[INPUT]) -> usize {
+    let count = u32::try_from(inputs.len()).unwrap_or(u32::MAX);
+    let size = i32::try_from(size_of::<INPUT>()).unwrap_or(i32::MAX);
     // SAFETY: `count` fully set `INPUT`s of their own size.
-    assert_eq!(unsafe { SendInput(count, inputs.as_ptr(), size) }, count);
+    let taken = unsafe { SendInput(count, inputs.as_ptr(), size) };
+    usize::try_from(taken).unwrap_or(0)
 }
 
 /// F24, a key nothing in the VM uses.
@@ -659,7 +671,7 @@ struct KeyUp(Code);
 
 impl Drop for KeyUp {
     fn drop(&mut self) {
-        send(&[key_input(self.0, PressState::Up, By::Another)]);
+        send_up(&[key_input(self.0, PressState::Up, By::Another)]);
     }
 }
 
@@ -764,7 +776,7 @@ struct LeftUp;
 impl Drop for LeftUp {
     fn drop(&mut self) {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::MOUSEEVENTF_LEFTUP;
-        send(&[mouse_input(MOUSEEVENTF_LEFTUP, 0, By::Another)]);
+        send_up(&[mouse_input(MOUSEEVENTF_LEFTUP, 0, By::Another)]);
     }
 }
 
@@ -832,7 +844,7 @@ struct F24Up;
 
 impl Drop for F24Up {
     fn drop(&mut self) {
-        send(&[key_input(F24, PressState::Up, By::Another)]);
+        send_up(&[key_input(F24, PressState::Up, By::Another)]);
     }
 }
 
