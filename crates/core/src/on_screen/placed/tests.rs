@@ -105,8 +105,20 @@ fn a_dpi_is_a_scale_in_120ths() {
     assert_eq!(scale_of(192), Some(240));
     // Rounded to the nearest.
     assert_eq!(scale_of(97), Some(121));
+    // A half rounds up: 98 DPI is 122.5.
+    assert_eq!(scale_of(98), Some(123));
     assert_eq!(scale_of(0), None);
     assert_eq!(scale_of(u32::MAX), None);
+}
+
+#[test]
+fn a_physical_size_is_a_logical_one_to_the_nearest() {
+    assert_eq!(logical(2880, 180), Some(1920));
+    // 976.59 at a scale of 123.
+    assert_eq!(logical(1001, 123), Some(977));
+    // 975.6: down.
+    assert_eq!(logical(1000, 123), Some(976));
+    assert_eq!(logical(i64::MAX, 120), None);
 }
 
 #[test]
@@ -131,6 +143,10 @@ fn the_countdown_is_centred_on_its_monitor_at_its_scale() {
     );
     assert_eq!(at_150.left, 1920 + (2880 - picture.width as i32) / 2);
     assert_eq!(at_150.top, (1620 - picture.height as i32) / 2);
+    // A monitor below another: the same picture, centred on its own rows.
+    let below = drawing(&countdown(5), &monitor((0, 1080), (1920, 1080), 96)).unwrap();
+    assert_eq!((below.picture.width, below.picture.height), (width, height));
+    assert_eq!((below.left, below.top), (at_100.left, 1080 + at_100.top));
     assert_eq!(
         picture.bytes.len(),
         (picture.width * picture.height * 4) as usize
@@ -156,6 +172,9 @@ fn the_badge_sits_in_its_monitors_corner_at_its_scale() {
         assert_eq!((shown.left, shown.top), on_right, "{corner:?}");
         assert_eq!((shown.picture.width, shown.picture.height), (60, 60));
     }
+    // At 98 DPI the margin is 24.6 pixels, to the nearest 25.
+    let odd = drawing(&badge(Corner::TopLeft), &monitor((0, 0), (1920, 1080), 98)).unwrap();
+    assert_eq!((odd.left, odd.top), (25, 25));
 }
 
 #[test]
@@ -314,4 +333,37 @@ fn unreadable_monitors_or_every_screen_refused_keep_nothing_on_top() {
     };
     placed.show(Some(badge(Corner::TopLeft)), two, &mut fake);
     assert_eq!(fake.take().last(), Some(&Call::OnTop(false)));
+}
+
+#[test]
+fn a_monitor_that_changes_alone_is_the_only_one_drawn_again() {
+    let mut fake = Fake {
+        refuses: BTreeSet::from([1]),
+        ..Fake::default()
+    };
+    let mut placed = Placed::default();
+    placed.show(Some(badge(Corner::TopLeft)), two, &mut fake);
+    fake.take();
+    fake.refuses.clear();
+    // The first resizes: it alone is drawn again; the refused one waits.
+    let first_resized = || {
+        let mut screens = two()?;
+        screens[0] = monitor((0, 0), (2560, 1440), 96);
+        Some(screens)
+    };
+    placed.screens_changed(first_resized, &mut fake);
+    assert_eq!(drawn(&fake.take()), [0]);
+    assert_eq!(
+        placed.each(),
+        [Each::Shown, Each::Missing(Missing::Refused)]
+    );
+    // Its own change of DPI retries it, and leaves the first alone.
+    let second_scaled = || {
+        let mut screens = first_resized()?;
+        screens[1].dpi = 192;
+        Some(screens)
+    };
+    placed.screens_changed(second_scaled, &mut fake);
+    assert_eq!(drawn(&fake.take()), [1]);
+    assert_eq!(placed.each(), [Each::Shown, Each::Shown]);
 }

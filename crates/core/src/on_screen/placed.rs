@@ -10,8 +10,9 @@
 //!   monitors are not even read.
 //! - **A tick only redraws (O3).** Another second of the countdown redraws
 //!   the screens that show; one that could not show stays without it until
-//!   the next show of another kind (the badge after the countdown) or a
-//!   change of the screens, which read the monitors again and draw on all.
+//!   the next show of another kind (the badge after the countdown), a
+//!   monitor added or removed, which draws on all, or a change of its own
+//!   rectangle or DPI, which draws on it alone.
 //! - **Bounded (O8).** At most [`MAX_OUTPUTS`] monitors show; a size or a
 //!   scale past [`fit`](super::fit)'s limits leaves that monitor without it.
 
@@ -64,7 +65,7 @@ pub enum Each {
     /// Its window shows.
     Shown,
     /// It shows nothing, for this reason, until the next show of another
-    /// kind or the screens change.
+    /// kind, a monitor added or removed, or a change of its own.
     Missing(Missing),
 }
 
@@ -100,11 +101,13 @@ impl Placed {
         if fresh {
             self.monitors = read(monitors);
         }
-        self.draw(fresh, out);
+        self.draw(|_, shown| fresh || shown, out);
     }
 
     /// The screens may have changed: while something shows, the monitors
-    /// are read again, and when they differ it is drawn on each of them.
+    /// are read again. A monitor added or removed draws on each of them;
+    /// otherwise only the monitors whose rectangle or DPI changed are
+    /// drawn again (O3), and the others keep their part.
     pub fn screens_changed(
         &mut self,
         monitors: impl FnOnce() -> Option<Vec<Monitor>>,
@@ -114,10 +117,18 @@ impl Placed {
             return;
         }
         let now = read(monitors);
-        if now != self.monitors {
-            self.monitors = now;
-            self.draw(true, out);
+        if now == self.monitors {
+            return;
         }
+        let was = std::mem::replace(&mut self.monitors, now);
+        let counted = was.len() == self.monitors.len();
+        let changed: Vec<bool> = self
+            .monitors
+            .iter()
+            .zip(was.iter().map(Some).chain(std::iter::repeat(None)))
+            .map(|(monitor, was)| !counted || was != Some(monitor))
+            .collect();
+        self.draw(|screen, _| changed[screen], out);
     }
 
     /// Each monitor's part, by its place.
@@ -138,8 +149,9 @@ impl Placed {
         out.keep_on_top(false);
     }
 
-    /// Draws what shows on every monitor (`all`), or on those that show.
-    fn draw(&mut self, all: bool, out: &mut impl Surfaces) {
+    /// Draws what shows on each monitor that `pick` names, given its place
+    /// and whether its window shows.
+    fn draw(&mut self, pick: impl Fn(usize, bool) -> bool, out: &mut impl Surfaces) {
         let Some(wanted) = &self.wanted else {
             return;
         };
@@ -148,13 +160,13 @@ impl Placed {
         for (screen, _) in gone.filter(|(_, each)| **each == Each::Shown) {
             out.remove(screen);
         }
-        // A new monitor's part is set below: every one is drawn when the
-        // monitors change.
+        // A new monitor's part is set below: every one is drawn when a
+        // monitor is added.
         self.each
             .resize(self.monitors.len(), Each::Missing(Missing::Size));
         for (screen, monitor) in self.monitors.iter().enumerate() {
             let shown = self.each[screen] == Each::Shown;
-            if all || shown {
+            if pick(screen, shown) {
                 self.each[screen] = draw_one(wanted, (screen, monitor), shown, out);
             }
         }

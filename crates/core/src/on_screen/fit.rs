@@ -180,6 +180,23 @@ mod tests {
     }
 
     #[test]
+    fn each_reason_reads_as_its_own_words() {
+        let reasons = [
+            Missing::TooMany,
+            Missing::Size,
+            Missing::Buffer,
+            Missing::Closed,
+            Missing::Late,
+            Missing::Memory,
+            Missing::Refused,
+        ];
+        let texts: std::collections::BTreeSet<String> =
+            reasons.iter().map(ToString::to_string).collect();
+        assert_eq!(texts.len(), reasons.len());
+        assert!(texts.iter().all(|text| !text.is_empty()));
+    }
+
+    #[test]
     fn the_characters_are_a_quarter_of_the_screens_height() {
         let five = fit(5, (3440, 1440)).unwrap();
         assert_eq!(five.characters, 360);
