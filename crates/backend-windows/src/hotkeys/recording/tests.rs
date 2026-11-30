@@ -17,7 +17,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     SendInput,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{GIDC_REMOVAL, WM_INPUT_DEVICE_CHANGE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GIDC_REMOVAL, WM_INPUT, WM_INPUT_DEVICE_CHANGE};
 
 use super::*;
 use crate::desktop::{self, Front};
@@ -276,6 +276,17 @@ const F24: Code = Code::Scan {
     extended: false,
 };
 
+/// Clicks `front` until it is the window in front: a first click can
+/// miss (seen twice in a run right after the VM booted).
+fn bring_to_front(front: &Front) {
+    let deadline = Instant::now() + ARRIVAL;
+    while !front.in_front() {
+        assert!(Instant::now() < deadline, "the test window is not in front");
+        desktop::click(front.area().centre(), desktop::Button::Left).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
 /// A message thread reading `rare()`'s hotkeys, with a window of the
 /// test's own in front (turning hotkeys off when `no_hotkeys`), and the
 /// recording `id` read for once its held state came.
@@ -290,12 +301,7 @@ struct Reading {
 impl Reading {
     fn start(no_hotkeys: bool, id: Option<u64>) -> Reading {
         let front = Front::open(no_hotkeys).unwrap();
-        desktop::click(front.area().centre(), desktop::Button::Left).unwrap();
-        let deadline = Instant::now() + ARRIVAL;
-        while !front.in_front() {
-            assert!(Instant::now() < deadline, "the test window is not in front");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        bring_to_front(&front);
         let (thread, _) = started();
         let (sink, record, got) = sinks();
         let reading = thread.remote().read_hotkeys(rare(), own(), sink).unwrap();
@@ -361,7 +367,19 @@ fn a_recording_reads_the_keyboard_and_mouse_until_it_ends_whatever_the_hotkeys_r
     reading.record(Some(2));
     reads(2);
     reading.reading.watch(Watching::default()).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
+    // Once the thread has read what came before, both are still read.
+    reading
+        .thread
+        .remote()
+        .post(
+            WM_INPUT_DEVICE_CHANGE,
+            usize::try_from(GIDC_REMOVAL).unwrap(),
+            0,
+        )
+        .unwrap();
+    until(&reading.got, |got| {
+        matches!(got, Got::Heard(2, Heard::Held(_)))
+    });
     assert_eq!(super::super::tests::raw_registrations(), 2);
     reading.record(None);
     reads(0);
@@ -535,7 +553,7 @@ fn what_the_user_holds_is_read_at_the_start_and_again_after_a_device_goes() {
         Some(Got::Heard(4, Heard::Held(held))) => held.down.clone(),
         _ => panic!("no held state"),
     };
-    assert!(held_at(&at_start).contains(&f24));
+    assert_eq!(held_at(&at_start), [f24]);
     send(&[key_input(F24, PressState::Up, By::Another)]);
     until(
         &reading.got,
@@ -552,87 +570,121 @@ fn what_the_user_holds_is_read_at_the_start_and_again_after_a_device_goes() {
         )
         .unwrap();
     let again = until(&reading.got, is_held);
-    assert!(!held_at(&again).contains(&f24));
+    assert_eq!(held_at(&again), Vec::<u16>::new());
     reading.end();
 }
 
-/// Whether NumLock is on.
-#[allow(unsafe_code)]
-fn numlock_on() -> bool {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_NUMLOCK};
-    // SAFETY: plain call. The low bit says the key is toggled on.
-    unsafe { GetKeyState(i32::from(VK_NUMLOCK)) & 1 != 0 }
-}
+/// Keypad 7 as Windows gives it with NumLock on: `VK_NUMPAD7`, which
+/// Windows maps to keypad 7's scan code; NumLock itself is left alone.
+const NUMPAD7: Code = Code::Virtual(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_NUMPAD7);
 
-/// Taps NumLock.
-fn tap_numlock() {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_NUMLOCK;
-    let numlock = Code::Virtual(VK_NUMLOCK);
-    send(&[
-        key_input(numlock, PressState::Down, By::Another),
-        key_input(numlock, PressState::Up, By::Another),
-    ]);
-}
+/// Lets go of `key` when dropped.
+struct KeyUp(Code);
 
-/// Puts NumLock back as it was, and lets go of keypad 7, when dropped.
-struct Keypad {
-    numlock: bool,
-}
-
-/// Keypad 7, which shares its scan code's virtual key with Home.
-const KP7: Code = Code::Scan {
-    scan: 0x47,
-    extended: false,
-};
-
-impl Drop for Keypad {
+impl Drop for KeyUp {
     fn drop(&mut self) {
-        send(&[key_input(KP7, PressState::Up, By::Another)]);
-        if numlock_on() != self.numlock {
-            tap_numlock();
-        }
+        send(&[key_input(self.0, PressState::Up, By::Another)]);
+    }
+}
+
+/// The last held state among `all`, for recording `id`.
+fn last_held(all: &[Got], id: u64) -> HeldNow {
+    match all.last() {
+        Some(Got::Heard(heard_for, Heard::Held(held))) if *heard_for == id => held.clone(),
+        _ => panic!("no held state"),
     }
 }
 
 #[test]
-#[ignore = "holds a keypad key with NumLock on in the desktop: run in the WN01 VM through `vm run`"]
+#[ignore = "holds a keypad key in the desktop: run in the WN01 VM through `vm run`"]
 fn a_keypad_key_held_with_numlock_on_is_read_as_held() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let _keypad = Keypad {
-        numlock: numlock_on(),
+    let _up = KeyUp(NUMPAD7);
+    send(&[key_input(NUMPAD7, PressState::Down, By::Another)]);
+    let reading = Reading::start(false, None);
+    reading.record(Some(3));
+    let held = last_held(&until(&reading.got, is_held), 3);
+    let (kp7, home) = (key_code("kp7"), key_code("home"));
+    assert_eq!((held.down, held.unsure), (vec![kp7], Vec::new()));
+    assert!(home != kp7);
+    reading.end();
+}
+
+#[test]
+#[ignore = "holds Enter in the desktop: run in the WN01 VM through `vm run`"]
+fn a_key_that_shares_its_virtual_key_is_unsure_with_its_twin() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let enter = Code::Scan {
+        scan: 0x1c,
+        extended: false,
     };
-    if !numlock_on() {
-        tap_numlock();
-    }
-    let deadline = Instant::now() + ARRIVAL;
-    while !numlock_on() {
-        assert!(Instant::now() < deadline, "NumLock stayed off");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    send(&[key_input(KP7, PressState::Down, By::Another)]);
-    let reading = Reading::start(false, Some(3));
-    reading
-        .thread
+    let _up = KeyUp(enter);
+    send(&[key_input(enter, PressState::Down, By::Another)]);
+    let reading = Reading::start(false, None);
+    reading.record(Some(3));
+    let held = last_held(&until(&reading.got, is_held), 3);
+    let mut unsure = held.unsure.clone();
+    unsure.sort_unstable();
+    assert_eq!(held.down, Vec::<u16>::new());
+    assert_eq!(unsure, [key_code("enter"), key_code("kpenter")]);
+    reading.end();
+}
+
+#[test]
+#[ignore = "holds a key and a button the program says it holds: run in the WN01 VM through `vm run`"]
+fn what_the_program_holds_is_never_read_as_the_users() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _up = F24Up;
+    send(&[key_input(F24, PressState::Down, By::Another)]);
+    let f24 = Key::from_name("f24").unwrap();
+    let front = Front::open(false).unwrap();
+    bring_to_front(&front);
+    let (thread, _) = started();
+    let (sink, record, got) = sinks();
+    let table = own();
+    table.press(Held::Key(f24));
+    let reading = thread
         .remote()
-        .post(
-            WM_INPUT_DEVICE_CHANGE,
-            usize::try_from(GIDC_REMOVAL).unwrap(),
-            0,
-        )
+        .read_hotkeys(rare(), Arc::clone(&table), sink)
         .unwrap();
-    let again = until(&reading.got, is_held);
-    let kp7 = key_code("kp7");
-    match again.last() {
-        Some(Got::Heard(3, Heard::Held(held))) => {
-            assert!(
-                held.down.contains(&kp7),
-                "{:?} {:?}",
-                held.down,
-                held.unsure
-            );
-        }
-        _ => panic!("no held state"),
-    }
+    until(&got, |got| {
+        matches!(got, Got::Hotkey(HotkeyEvent::Status(_)))
+    });
+    reading.record(Some((3, record))).unwrap();
+    let held = last_held(&until(&got, is_held), 3);
+    assert!(!held.down.contains(&f24.code()), "{:?}", held.down);
+    drop(reading);
+    thread.quit_and_join(JOIN).unwrap();
+    drop(front);
+}
+
+#[test]
+#[ignore = "reads raw input on a message thread: run in the WN01 VM through `vm run`"]
+fn one_recording_after_another_reads_for_the_second_with_the_mouse() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = Reading::start(false, Some(1));
+    reading.record(Some(2));
+    until(&reading.got, |got| {
+        matches!(got, Got::Heard(2, Heard::Held(_)))
+    });
+    reads(2);
+    send(&[mouse_input(MOUSEEVENTF_MOVE, 5, By::Another)]);
+    until(&reading.got, |got| {
+        matches!(got, Got::Heard(2, Heard::Motion { .. }))
+    });
+    reading.end();
+}
+
+#[test]
+#[ignore = "reads raw input on a message thread: run in the WN01 VM through `vm run`"]
+fn an_event_that_cannot_be_read_has_what_is_held_read_again() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = Reading::start(false, Some(4));
+    // A `WM_INPUT` with no raw input behind it.
+    reading.thread.remote().post(WM_INPUT, 0, 0).unwrap();
+    until(&reading.got, |got| {
+        matches!(got, Got::Heard(4, Heard::Held(_)))
+    });
     reading.end();
 }
 
@@ -692,6 +744,14 @@ fn a_recording_that_ended_without_its_post_stops_reading_at_the_next_event() {
     reading.record(Some(8));
     until(&reading.got, is_held);
     reads(2);
+    // The reader gone, its post lost: the next event ends it, keyboard
+    // and all.
+    reading
+        .thread
+        .remote()
+        .wanted(|wanted| wanted.reader = None);
+    send(&f24_tap(By::Another));
+    reads(0);
     reading.end();
 }
 

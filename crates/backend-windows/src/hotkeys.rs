@@ -23,7 +23,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::io;
-use std::ops::Range;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
@@ -387,25 +386,34 @@ fn record(hwnd: HWND, active: &mut Active, wanted: Option<(u64, RecordSink)>) ->
     }
 }
 
-/// Stops reading for a recording the reader no longer names: a post that
-/// was lost or is still queued, caught up at the next raw event. A
-/// recording is only ever started by its post, so no event queued before
-/// it reaches it.
-fn stop_behind(remote: &Remote) {
+/// Stops reading for a reader, or a recording, the slot no longer names: a
+/// post that was lost or is still queued, caught up at the next raw event.
+/// Readers and recordings are only ever started by their post, so no event
+/// queued before it reaches them.
+fn stop_behind(hwnd: HWND, remote: &Remote) {
     let wanted = remote
         .hotkeys()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .reader
         .as_ref()
-        .and_then(|wish| wish.recording.as_ref().map(|&(id, _)| id));
-    ACTIVE.with_borrow_mut(|active| {
-        if let Some(active) = active.as_mut()
-            && active.recording.as_ref().map(|recording| recording.id) != wanted
-        {
+        .map(|wish| (wish.id, wish.recording.as_ref().map(|&(id, _)| id)));
+    let reader_gone = ACTIVE.with_borrow_mut(|active| {
+        let Some(active) = active.as_mut() else {
+            return false;
+        };
+        if wanted.map(|(id, _)| id) != Some(active.id) {
+            return true;
+        }
+        let recording = wanted.and_then(|(_, recording)| recording);
+        if active.recording.as_ref().map(|recording| recording.id) != recording {
             active.recording = None;
         }
+        false
     });
+    if reader_gone {
+        end(hwnd);
+    }
 }
 
 /// Unregisters every hotkey and stops reading the keyboard: the reader is
@@ -514,33 +522,32 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
 }
 
 /// Puts `press`, the press that fired `binding`, where in `sent` it went
-/// down: in the span where all of its modifiers were down that holds its
-/// key's release (or reaches the end, with none), before that release.
-/// Windows never shows the press itself in raw input, so a raw press of
-/// its key in that span is that key repeating while the thread was busy:
-/// the first one gives way to it.
+/// down: where all of its modifiers had come down last before its key came
+/// up (the first release of its key that has such a point before it), or,
+/// with no such release, where they last came down. Windows never shows
+/// the press itself in raw input, so a raw press of its key between there
+/// and the release is that key repeating while the thread was busy: the
+/// first one gives way to it. With its modifiers never all down, it goes
+/// last.
 fn place(sent: &mut Vec<Sent>, press: Sent, binding: Binding) {
     let keys: Vec<Option<(u16, bool)>> = sent.iter().map(Sent::key).collect();
     let key = binding.key().code();
-    let Some(span) = chord_spans(&keys, binding)
-        .into_iter()
-        .find(|span| span.clone().any(|at| keys[at] == Some((key, false))))
-        .or_else(|| {
-            chord_spans(&keys, binding)
-                .pop()
-                .filter(|span| span.end == keys.len())
+    let starts = chord_starts(&keys, binding);
+    let chosen = (0..keys.len())
+        .filter(|&at| keys[at] == Some((key, false)))
+        .find_map(|release| {
+            let from = starts.iter().rev().find(|&&start| start <= release)?;
+            Some((*from, release))
         })
-    else {
+        .or_else(|| starts.last().map(|&from| (from, keys.len())));
+    let Some((from, until)) = chosen else {
         sent.push(press);
         return;
     };
-    let first = |wanted: (u16, bool)| span.clone().find(|&at| keys[at] == Some(wanted));
-    if let Some(repeat) = first((key, true)) {
-        sent[repeat] = press;
-        return;
+    match (from..until).find(|&at| keys[at] == Some((key, true))) {
+        Some(repeat) => sent[repeat] = press,
+        None => sent.insert(from, press),
     }
-    let at = first((key, false)).unwrap_or(span.end);
-    sent.insert(at, press);
 }
 
 /// `down` after a key's press (`true`) or release.
@@ -551,44 +558,58 @@ fn after_move(down: &mut Vec<u16>, (code, pressed): (u16, bool)) {
     }
 }
 
-/// The spans of `keys` (as indices of the events in them) during which
-/// every modifier of `binding` was down. A modifier none of whose keys
-/// moves was down throughout, as it was when the hotkey fired; one whose
-/// first move is a release was down at the start.
-fn chord_spans(keys: &[Option<(u16, bool)>], binding: Binding) -> Vec<Range<usize>> {
-    let modifiers: Vec<[u16; 2]> = binding.modifiers().iter().map(|m| m.codes()).collect();
-    let moves = |code: u16| keys.iter().flatten().any(|&(moved, _)| moved == code);
-    let mut down: Vec<u16> = modifiers
+/// The places in `keys` (before the event at each) where every modifier
+/// of `binding` came to be down together. A modifier none of whose keys
+/// moves was down throughout, as it was when the hotkey fired; a key
+/// whose first move is a release was down at the start. One pass.
+fn chord_starts(keys: &[Option<(u16, bool)>], binding: Binding) -> Vec<usize> {
+    let first = first_moves(keys);
+    let modifiers: Vec<[u16; 2]> = binding
+        .modifiers()
         .iter()
-        .flatten()
-        .copied()
-        .filter(|&code| {
-            let first = keys.iter().flatten().find(|&&(moved, _)| moved == code);
-            first.is_some_and(|&(_, pressed)| !pressed)
+        .map(|m| m.codes())
+        .filter(|codes| {
+            codes
+                .iter()
+                .any(|code| first.iter().any(|&(seen, _)| seen == *code))
         })
         .collect();
+    let is_modifier = |code: u16| modifiers.iter().flatten().any(|&m| m == code);
+    let mut down: Vec<u16> = first
+        .iter()
+        .filter(|&&(code, pressed)| !pressed && is_modifier(code))
+        .map(|&(code, _)| code)
+        .collect();
     let all_down = |down: &[u16]| {
-        modifiers.iter().all(|codes| {
-            codes.iter().all(|&code| !moves(code)) || codes.iter().any(|code| down.contains(code))
-        })
+        modifiers
+            .iter()
+            .all(|codes| codes.iter().any(|code| down.contains(code)))
     };
-    let mut spans = Vec::new();
-    let mut from = None;
+    let mut starts = Vec::new();
+    let mut was = false;
     for at in 0..=keys.len() {
-        match (all_down(&down), from) {
-            (true, None) => from = Some(at),
-            (false, Some(start)) => {
-                spans.push(start..at);
-                from = None;
-            }
-            _ => {}
+        let now = all_down(&down);
+        if now && !was {
+            starts.push(at);
         }
-        if let Some(&Some(moved)) = keys.get(at) {
+        was = now;
+        let moved = keys.get(at).copied().flatten();
+        if let Some(moved) = moved.filter(|&(code, _)| is_modifier(code)) {
             after_move(&mut down, moved);
         }
     }
-    spans.extend(from.map(|start| start..keys.len()));
-    spans
+    starts
+}
+
+/// Each key's first move in `keys`, in order.
+fn first_moves(keys: &[Option<(u16, bool)>]) -> Vec<(u16, bool)> {
+    let mut first: Vec<(u16, bool)> = Vec::new();
+    for &(code, pressed) in keys.iter().flatten() {
+        if !first.iter().any(|&(seen, _)| seen == code) {
+            first.push((code, pressed));
+        }
+    }
+    first
 }
 
 /// A `WM_INPUT`; the window procedure leaves it to `DefWindowProc` after.
@@ -601,7 +622,7 @@ fn input(hwnd: HWND, lparam: LPARAM) {
 /// Windows refused to remove is tried again. An event that cannot be read
 /// may have changed what is held: a recording reads it again.
 fn heard(hwnd: HWND, lparam: LPARAM) -> Vec<Sent> {
-    Remote::on_thread(stop_behind);
+    Remote::on_thread(|remote| stop_behind(hwnd, remote));
     raw_input::settle();
     let raw = match raw_input::read(lparam) {
         Ok(Some(raw)) => raw,
@@ -611,7 +632,9 @@ fn heard(hwnd: HWND, lparam: LPARAM) -> Vec<Sent> {
     with_active(hwnd, |active, keyboard| match raw {
         Raw::Key(key) => key_input(active, &key, keyboard),
         Raw::Mouse(mouse) => match &mut active.recording {
-            // The program's own is never heard (decision 8).
+            // The program's own is never heard (decision 8), but its
+            // button let go has what is held read again, as for a key.
+            Some(_) if mouse.marked && mouse.lets_go() => reread(active),
             Some(recording) if !mouse.marked => recording
                 .mouse(&mouse)
                 .into_iter()

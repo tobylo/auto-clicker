@@ -380,6 +380,12 @@ fn up(codes: &[u16]) -> impl Iterator<Item = Sent> + '_ {
     codes.iter().map(|&code| heard_key(code, false))
 }
 
+fn key_code_of(name: &str) -> u16 {
+    auto_clicker_core::input::Key::from_name(name)
+        .unwrap()
+        .code()
+}
+
 /// `sent` as `(code, pressed, fired)`.
 fn keys_of(sent: &[Sent]) -> Vec<(u16, bool, bool)> {
     sent.iter()
@@ -454,8 +460,32 @@ fn a_fired_press_goes_where_it_went_down_among_what_was_drained() {
         .collect();
     place(&mut sent, firing(), binding);
     assert_eq!(keys_of(&sent)[3], (f22, true, true));
-    // Its modifiers never all down together: last, as nothing tells.
-    let mut sent: Vec<Sent> = down(&[CTRL]).chain(up(&[CTRL])).collect();
+    // A modifier let go before its key: before that release, and the keys
+    // typed after stay after.
+    let x = key_code_of("x");
+    let mut sent: Vec<Sent> = down(&chord)
+        .chain(up(&[CTRL, f22, ALT, SHIFT]))
+        .chain(down(&[x]))
+        .collect();
     place(&mut sent, firing(), binding);
-    assert_eq!(keys_of(&sent)[2], (f22, true, true));
+    assert_eq!(keys_of(&sent)[3], (f22, true, true), "{:?}", keys_of(&sent));
+    // Its modifiers held since before the drain, which holds only its
+    // key's release: first.
+    let mut sent: Vec<Sent> = up(&[f22]).collect();
+    place(&mut sent, firing(), binding);
+    assert_eq!(keys_of(&sent)[0], (f22, true, true));
+    // An earlier tap of its key alone is no repeat: it goes once the chord
+    // is down.
+    let mut sent: Vec<Sent> = down(&[f22]).chain(up(&[f22])).chain(down(&chord)).collect();
+    place(&mut sent, firing(), binding);
+    let placed = keys_of(&sent);
+    assert_eq!(placed[0], (f22, true, false), "{placed:?}");
+    assert_eq!(placed[5], (f22, true, true), "{placed:?}");
+    // Its modifiers never all down together: last, as nothing tells.
+    let mut sent: Vec<Sent> = down(&[CTRL])
+        .chain(up(&[CTRL]))
+        .chain(down(&[ALT, SHIFT]))
+        .collect();
+    place(&mut sent, firing(), binding);
+    assert_eq!(keys_of(&sent)[4], (f22, true, true));
 }

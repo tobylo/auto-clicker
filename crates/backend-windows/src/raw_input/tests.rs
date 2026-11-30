@@ -30,6 +30,31 @@ fn the_wheel_is_read_signed_and_an_absolute_move_is_no_motion() {
     assert_eq!((absolute.motion, absolute.marked), (None, true));
 }
 
+#[test]
+fn a_mouse_event_lets_go_when_any_button_comes_up() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        RI_MOUSE_BUTTON_4_DOWN, RI_MOUSE_LEFT_BUTTON_DOWN,
+    };
+    let lets_go = |flags| mouse(raw_mouse(0, flags, 0, 0)).lets_go();
+    for up in [
+        RI_MOUSE_LEFT_BUTTON_UP,
+        RI_MOUSE_RIGHT_BUTTON_UP,
+        RI_MOUSE_MIDDLE_BUTTON_UP,
+        RI_MOUSE_BUTTON_4_UP,
+        RI_MOUSE_BUTTON_5_UP,
+    ] {
+        assert!(lets_go(up), "{up:#x}");
+    }
+    for no in [
+        0,
+        RI_MOUSE_LEFT_BUTTON_DOWN,
+        RI_MOUSE_BUTTON_4_DOWN,
+        RI_MOUSE_WHEEL,
+    ] {
+        assert!(!lets_go(no), "{no:#x}");
+    }
+}
+
 fn raw_key(made: u16, vk: u16, extra: u32) -> RAWKEYBOARD {
     RAWKEYBOARD {
         MakeCode: made,
@@ -90,19 +115,23 @@ fn a_removal_windows_refused_stays_registered_and_is_asked_again() {
     let refused = || io::Error::other("refused");
     // Both go, the mouse's refused: it stays, and says so.
     let mut asked = Vec::new();
-    let (now, result) = reconcile(devices(true, true), devices(false, false), |device, on| {
-        asked.push((device, on));
-        match device {
-            Device::Keyboard => Ok(()),
-            Device::Mouse => Err(refused()),
-        }
-    });
+    let (now, result) = reconcile(
+        devices(true, true),
+        devices(false, false),
+        &mut |device, on| {
+            asked.push((device, on));
+            match device {
+                Device::Keyboard => Ok(()),
+                Device::Mouse => Err(refused()),
+            }
+        },
+    );
     assert_eq!(asked, [(Device::Keyboard, false), (Device::Mouse, false)]);
     assert_eq!(now, devices(false, true));
     assert!(result.is_err());
     // Asked again, only for what differs; done once Windows agrees.
     let mut asked = Vec::new();
-    let (now, result) = reconcile(now, devices(false, false), |device, on| {
+    let (now, result) = reconcile(now, devices(false, false), &mut |device, on| {
         asked.push((device, on));
         Ok(())
     });
@@ -110,19 +139,129 @@ fn a_removal_windows_refused_stays_registered_and_is_asked_again() {
     assert_eq!(now, devices(false, false));
     assert!(result.is_ok());
     // A registration refused is not counted as made.
-    let (now, result) =
-        reconcile(
-            devices(false, false),
-            devices(true, true),
-            |device, _| match device {
-                Device::Keyboard => Ok(()),
-                Device::Mouse => Err(refused()),
-            },
-        );
+    let (now, result) = reconcile(
+        devices(false, false),
+        devices(true, true),
+        &mut |device, _| match device {
+            Device::Keyboard => Ok(()),
+            Device::Mouse => Err(refused()),
+        },
+    );
     assert_eq!(now, devices(true, false));
     assert!(result.is_err());
     // Nothing to change asks nothing.
-    let (now, result) = reconcile(now, now, |_, _| panic!("asked"));
+    let (now, result) = reconcile(now, now, &mut |_, _| panic!("asked"));
     assert_eq!(now, devices(true, false));
     assert!(result.is_ok());
+}
+
+/// What a test's Windows was asked, and refuses: removing `refusing`.
+struct Asked {
+    asked: Vec<(Device, bool)>,
+    refusing: Option<(Device, bool)>,
+}
+
+impl Asked {
+    fn new(refusing: Option<(Device, bool)>) -> Asked {
+        Asked {
+            asked: Vec::new(),
+            refusing,
+        }
+    }
+
+    fn change(&mut self) -> impl FnMut(Device, bool) -> io::Result<()> + '_ {
+        |device, on| {
+            self.asked.push((device, on));
+            match self.refusing == Some((device, on)) {
+                true => Err(io::Error::other("refused")),
+                false => Ok(()),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_claim_windows_refused_takes_back_what_it_registered_and_counts_nothing() {
+    let mut windows = Asked::new(Some((Device::Mouse, true)));
+    assert!(claim_by(Holder::Recording, &mut windows.change()).is_err());
+    assert_eq!(
+        windows.asked,
+        [
+            (Device::Keyboard, true),
+            (Device::Mouse, true),
+            (Device::Keyboard, false)
+        ]
+    );
+    assert_eq!(REGISTERED.get(), devices(false, false));
+    assert_eq!(SHARES.get(), Shares::default());
+    // The hotkeys' claim stands, and a recording's refused one leaves it.
+    let mut windows = Asked::new(None);
+    claim_by(Holder::Hotkeys, &mut windows.change()).unwrap();
+    let mut windows = Asked::new(Some((Device::Mouse, true)));
+    assert!(claim_by(Holder::Recording, &mut windows.change()).is_err());
+    assert_eq!(windows.asked, [(Device::Mouse, true)]);
+    assert_eq!(REGISTERED.get(), devices(true, false));
+    assert_eq!(SHARES.get(), Shares::default().with(Holder::Hotkeys, true));
+}
+
+#[test]
+fn a_removal_refused_at_a_release_is_tried_again_at_each_event_until_it_goes() {
+    let mut windows = Asked::new(None);
+    claim_by(Holder::Recording, &mut windows.change()).unwrap();
+    let mut windows = Asked::new(Some((Device::Mouse, false)));
+    release_by(Holder::Recording, &mut windows.change());
+    assert_eq!(REGISTERED.get(), devices(false, true));
+    // Refused again at the next event; asked only for the mouse.
+    let mut windows = Asked::new(Some((Device::Mouse, false)));
+    settle_by(&mut windows.change());
+    assert_eq!(windows.asked, [(Device::Mouse, false)]);
+    let mut windows = Asked::new(None);
+    settle_by(&mut windows.change());
+    assert_eq!(windows.asked, [(Device::Mouse, false)]);
+    assert_eq!(REGISTERED.get(), devices(false, false));
+    // Then nothing is asked.
+    let mut windows = Asked::new(None);
+    settle_by(&mut windows.change());
+    assert!(windows.asked.is_empty());
+}
+
+#[test]
+fn a_key_sent_by_its_virtual_key_alone_takes_the_layouts_scan_code() {
+    // (The layout gives the arrows their scan codes without E0, measured
+    // in the WN01 VM: WN09c (#148) settles them with the other scan codes.)
+    assert_eq!(scan_code(0, 0, 0x41), Some((0x1e, false)));
+    // A virtual key the layout has no scan code for.
+    assert_eq!(scan_code(0, 0, 0xff), None);
+    // A scan code given is kept, E0 from the flags.
+    assert_eq!(scan_code(0x4d, RI_KEY_E0, 0), Some((0x4d, true)));
+}
+
+#[test]
+fn a_press_reads_as_down_and_a_fake_shift_is_no_key() {
+    let mut press = raw_key(0x76, 0x87, 0);
+    press.Flags = 0;
+    assert!(key(press).unwrap().down);
+    // The `E0 2A` Windows puts around an extended key.
+    let mut fake = raw_key(0x2a, NO_KEY, 0);
+    fake.Flags |= u16::try_from(RI_KEY_E0).unwrap();
+    assert!(key(fake).is_none());
+}
+
+#[test]
+fn a_claim_stands_when_only_an_old_removal_is_refused_again() {
+    // A recording's mouse Windows would not remove.
+    let mut windows = Asked::new(None);
+    claim_by(Holder::Recording, &mut windows.change()).unwrap();
+    let mut windows = Asked::new(Some((Device::Mouse, false)));
+    release_by(Holder::Recording, &mut windows.change());
+    assert_eq!(REGISTERED.get(), devices(false, true));
+    // The hotkeys' keyboard registers; the mouse is refused again.
+    let mut windows = Asked::new(Some((Device::Mouse, false)));
+    claim_by(Holder::Hotkeys, &mut windows.change()).unwrap();
+    assert_eq!(
+        windows.asked,
+        [(Device::Keyboard, true), (Device::Mouse, false)]
+    );
+    assert_eq!(REGISTERED.get(), devices(true, true));
+    assert_eq!(SHARES.get(), Shares::default().with(Holder::Hotkeys, true));
 }

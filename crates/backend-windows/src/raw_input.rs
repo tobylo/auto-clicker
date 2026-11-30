@@ -24,7 +24,10 @@ use windows_sys::Win32::UI::Input::{
     RID_INPUT, RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
     RegisterRawInputDevices,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    RI_KEY_BREAK, RI_KEY_E0, RI_KEY_E1, RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_UP,
+    RI_MOUSE_LEFT_BUTTON_UP, RI_MOUSE_MIDDLE_BUTTON_UP, RI_MOUSE_RIGHT_BUTTON_UP,
+};
 
 use crate::output::{MARKER, received_key};
 
@@ -99,6 +102,11 @@ impl Devices {
         }
     }
 
+    /// Whether every device `wanted` has is here.
+    fn covers(self, wanted: Devices) -> bool {
+        (self.keyboard || !wanted.keyboard) && (self.mouse || !wanted.mouse)
+    }
+
     fn set(&mut self, device: Device, on: bool) {
         match device {
             Device::Keyboard => self.keyboard = on,
@@ -143,43 +151,72 @@ thread_local! {
 /// Windows refused a registration.
 pub(crate) fn claim(holder: Holder, window: HWND) -> io::Result<()> {
     WINDOW.set(window);
-    let before = SHARES.get();
-    let wanted = before.with(holder, true);
-    if let Err(err) = sync(wanted.devices()) {
-        // What it registered goes again.
-        let _ = sync(before.devices());
-        return Err(err);
-    }
-    SHARES.set(wanted);
-    Ok(())
+    claim_by(holder, &mut windows)
 }
 
 /// `holder` reads no more raw input: what no one reads any more is removed.
 /// A removal Windows refuses is tried again at the next raw event
 /// ([`settle`]).
 pub(crate) fn release(holder: Holder) {
-    let left = SHARES.get().with(holder, false);
-    SHARES.set(left);
-    let _ = sync(left.devices());
+    release_by(holder, &mut windows);
 }
 
 /// Tries again what Windows refused to remove: called at each raw event,
 /// which a registration nobody wants still brings.
 pub(crate) fn settle() {
+    settle_by(&mut windows);
+}
+
+/// Registers (`true`) or removes a device with Windows, for this thread's
+/// window.
+type Change<'a> = &'a mut dyn FnMut(Device, bool) -> io::Result<()>;
+
+/// Asks Windows: registers `device` for this thread's window, or removes it.
+fn windows(device: Device, on: bool) -> io::Result<()> {
+    match on {
+        true => register(
+            device.usage(),
+            RIDEV_INPUTSINK | RIDEV_DEVNOTIFY,
+            WINDOW.get(),
+        ),
+        false => register(device.usage(), RIDEV_REMOVE, null_mut()),
+    }
+}
+
+/// A claim stands once what it reads is registered, whatever an old
+/// removal still owed says.
+fn claim_by(holder: Holder, change: Change<'_>) -> io::Result<()> {
+    let before = SHARES.get();
+    let wanted = before.with(holder, true);
+    if let Err(err) = sync(wanted.devices(), change)
+        && !REGISTERED.get().covers(wanted.devices())
+    {
+        // What it registered goes again.
+        let _ = sync(before.devices(), change);
+        return Err(err);
+    }
+    SHARES.set(wanted);
+    Ok(())
+}
+
+fn release_by(holder: Holder, change: Change<'_>) {
+    let left = SHARES.get().with(holder, false);
+    SHARES.set(left);
+    let _ = sync(left.devices(), change);
+}
+
+fn settle_by(change: Change<'_>) {
     let wanted = SHARES.get().devices();
     if REGISTERED.get() != wanted {
-        let _ = sync(wanted);
+        let _ = sync(wanted, change);
     }
 }
 
 /// Registers and removes what it takes for `wanted` to be what is
-/// registered, recording what Windows did.
-fn sync(wanted: Devices) -> io::Result<()> {
-    let window = WINDOW.get();
-    let (registered, result) = reconcile(REGISTERED.get(), wanted, |device, on| match on {
-        true => register(device.usage(), RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, window),
-        false => register(device.usage(), RIDEV_REMOVE, null_mut()),
-    });
+/// registered, recording what was done. A removal refused is logged once
+/// while it keeps failing.
+fn sync(wanted: Devices, change: Change<'_>) -> io::Result<()> {
+    let (registered, result) = reconcile(REGISTERED.get(), wanted, change);
     REGISTERED.set(registered);
     let removal_failed =
         registered.keyboard && !wanted.keyboard || registered.mouse && !wanted.mouse;
@@ -201,7 +238,7 @@ fn sync(wanted: Devices) -> io::Result<()> {
 fn reconcile(
     registered: Devices,
     wanted: Devices,
-    mut change: impl FnMut(Device, bool) -> io::Result<()>,
+    change: Change<'_>,
 ) -> (Devices, io::Result<()>) {
     let mut now = registered;
     let mut refused = None;
@@ -265,6 +302,18 @@ pub(crate) struct RawMouse {
 /// A `WM_INPUT` whose event Windows would not hand over: what it said is
 /// lost, so whatever was held may have changed unheard.
 pub(crate) struct Unread;
+
+impl RawMouse {
+    /// Whether it lets go of a button.
+    pub(crate) fn lets_go(&self) -> bool {
+        const UPS: u32 = RI_MOUSE_LEFT_BUTTON_UP
+            | RI_MOUSE_RIGHT_BUTTON_UP
+            | RI_MOUSE_MIDDLE_BUTTON_UP
+            | RI_MOUSE_BUTTON_4_UP
+            | RI_MOUSE_BUTTON_5_UP;
+        u32::from(self.buttons) & UPS != 0
+    }
+}
 
 /// The event a `WM_INPUT` carries; `None` for a key the program does not
 /// know, a fake prefix, or another kind of device.

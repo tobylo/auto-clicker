@@ -237,6 +237,7 @@ async fn a_recording_is_read_for_its_hotkey_and_one_that_cannot_be_read_stops_al
         // Lost for a recording that is not this one (the first start is
         // count 1): nothing stops.
         d.hotkey(lost(0)).await;
+        d.hotkey(lost(5)).await;
         assert_eq!(d.activity(), Activity::Recording);
         d.hotkey(lost(1)).await;
         assert_eq!(d.activity(), Activity::Idle);
