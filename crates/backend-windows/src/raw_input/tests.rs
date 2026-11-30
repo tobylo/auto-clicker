@@ -229,7 +229,8 @@ fn a_removal_refused_at_a_release_is_tried_again_at_each_event_until_it_goes() {
 fn a_key_sent_by_its_virtual_key_alone_takes_the_layouts_scan_code() {
     // (The layout gives the arrows their scan codes without E0, measured
     // in the WN01 VM: WN09c (#148) settles them with the other scan codes.)
-    assert_eq!(scan_code(0, 0, 0x41), Some((0x1e, false)));
+    // F7, which is at the same place on every layout.
+    assert_eq!(scan_code(0, 0, 0x76), Some((0x41, false)));
     // A virtual key the layout has no scan code for.
     assert_eq!(scan_code(0, 0, 0xff), None);
     // A scan code given is kept, E0 from the flags.
