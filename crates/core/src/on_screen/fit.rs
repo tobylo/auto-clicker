@@ -6,8 +6,8 @@
 
 use std::fmt;
 
-use auto_clicker_core::config::Corner;
-use auto_clicker_core::digits::Label;
+use crate::config::Corner;
+use crate::digits::Label;
 
 /// The characters' height, as a share of the screen's logical height.
 const HEIGHT: f32 = 0.25;
@@ -16,26 +16,26 @@ const HEIGHT: f32 = 0.25;
 const WIDTH: f32 = 0.9;
 /// The space around the label, as a share of the characters' height: it
 /// holds the outline.
-pub(crate) const PAD: f32 = 0.25;
+pub const PAD: f32 = 0.25;
 /// The longest side of a surface or a buffer, in pixels: an 8K screen's
 /// countdown fits several times over, and a buffer [`MAX_SIDE`] square
 /// holds 64 MiB.
-pub(crate) const MAX_SIDE: u32 = 4096;
+pub const MAX_SIDE: u32 = 4096;
 /// A fractional scale's unit: `wp_fractional_scale_v1` speaks in 120ths.
-pub(crate) const WHOLE: u32 = 120;
+pub const WHOLE: u32 = 120;
 /// The badge's side, in logical pixels (O01 decision 15).
-pub(crate) const BADGE: u32 = 40;
+pub const BADGE: u32 = 40;
 /// The badge's distance from the corner's two edges, in logical pixels.
-pub(crate) const MARGIN: u32 = 24;
+pub const MARGIN: u32 = 24;
 /// The longest side of a badge's buffer, in pixels: a scale of 6.4. Each of
 /// its pixels takes 16 samples, so a compositor that names an absurd scale
 /// cannot hold the daemon's thread drawing it.
-pub(crate) const BADGE_MOST: u32 = 256;
+pub const BADGE_MOST: u32 = 256;
 
 /// Why a screen shows nothing: kept in the display's state for that
 /// screen, and logged (O3, O8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Missing {
+pub enum Missing {
     /// The screen is past the most a layout may hold (`MAX_OUTPUTS`).
     TooMany,
     /// The screen's size gives no countdown, or one past [`MAX_SIDE`].
@@ -49,6 +49,8 @@ pub(crate) enum Missing {
     Late,
     /// The buffer's memory could not be made.
     Memory,
+    /// The desktop refused its window or its picture (Windows).
+    Refused,
 }
 
 impl fmt::Display for Missing {
@@ -60,13 +62,14 @@ impl fmt::Display for Missing {
             Missing::Closed => "the desktop closed its surface",
             Missing::Late => "the desktop did not answer in time",
             Missing::Memory => "its buffer's memory could not be made",
+            Missing::Refused => "the desktop refused its window or its picture",
         })
     }
 }
 
 /// Where a surface sits on its screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Place {
+pub enum Place {
     /// In the middle, where the compositor centres a surface without an
     /// anchor: the countdown.
     Middle,
@@ -76,20 +79,20 @@ pub(crate) enum Place {
 
 /// What shows on one screen: its size in logical pixels, and its place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Fit {
+pub struct Fit {
     /// The surface: the label and its padding, or the badge.
-    pub(crate) width: u32,
-    pub(crate) height: u32,
+    pub width: u32,
+    pub height: u32,
     /// The characters' height; the badge's side for a badge.
-    pub(crate) characters: u32,
-    pub(crate) place: Place,
+    pub characters: u32,
+    pub place: Place,
 }
 
 impl Fit {
     /// `label` on a screen `width` by `height` logical pixels: characters
     /// a quarter of its height, as small as it takes for the label and its
     /// padding to fit [`WIDTH`] of its width.
-    pub(crate) fn of(label: &Label, (width, height): (i32, i32)) -> Result<Fit, Missing> {
+    pub fn of(label: &Label, (width, height): (i32, i32)) -> Result<Fit, Missing> {
         let screen = |side: i32| u32::try_from(side).ok().filter(|&side| side > 0);
         let (Some(width), Some(height)) = (screen(width), screen(height)) else {
             return Err(Missing::Size);
@@ -122,7 +125,7 @@ impl Fit {
     /// The badge in `corner` of a screen `width` by `height` logical
     /// pixels: always [`BADGE`] square, so a screen's new size keeps its
     /// surface; nothing on a screen too small to hold it and its margins.
-    pub(crate) fn badge(corner: Corner, (width, height): (i32, i32)) -> Result<Fit, Missing> {
+    pub fn badge(corner: Corner, (width, height): (i32, i32)) -> Result<Fit, Missing> {
         let room = i64::from(BADGE + 2 * MARGIN);
         if i64::from(width) < room || i64::from(height) < room {
             return Err(Missing::Size);
@@ -146,7 +149,7 @@ impl Fit {
     /// The buffer for this fit at `scale` 120ths: each side rounded, as
     /// `wp_fractional_scale_v1` says, with the characters' height in its
     /// pixels.
-    pub(crate) fn buffer(&self, scale: u32) -> Result<Fit, Missing> {
+    pub fn buffer(&self, scale: u32) -> Result<Fit, Missing> {
         let most = self.most();
         let scaled = |side: u32| {
             let side = side.checked_mul(scale)?.checked_add(WHOLE / 2)? / WHOLE;

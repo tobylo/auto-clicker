@@ -1,12 +1,12 @@
-//! The badges against the fake compositor: what shows for each activity
-//! and switch, the corner each sits in, how the countdown gives way to one,
-//! and that every way a run ends removes it (O01c).
+//! The badges against the fake compositor: the corner each sits in, how
+//! the countdown gives way to one, and that every way a run ends removes it
+//! (O01c). What shows for each activity and switch is core's
+//! (`on_screen::tests`).
 
 use auto_clicker_core::config::Corner;
-use auto_clicker_core::digits::{CLICKING, RECORDING};
 
 use super::*;
-use crate::display::fit::{BADGE, MARGIN};
+use auto_clicker_core::on_screen::fit::{BADGE, MARGIN};
 
 /// Answers the surface made on the screen `name` after the one `was`, once
 /// the client made it, and reads until a buffer is attached to it.
@@ -32,69 +32,6 @@ fn all_on(corner: Corner) -> OnScreenSettings {
         corner,
         ..OnScreenSettings::default()
     }
-}
-
-/// What the table expects to show: a countdown's label, a badge's mark,
-/// or nothing.
-fn shown(view: &View) -> Option<String> {
-    wanted(view).map(|wanted| wanted.text().to_owned())
-}
-
-#[test]
-fn what_shows_for_every_activity_with_each_switch_on_and_off() {
-    use Activity::*;
-    let on = OnScreenSettings::default();
-    let off = |change: fn(&mut OnScreenSettings)| {
-        let mut settings = on;
-        change(&mut settings);
-        settings
-    };
-    let switches = [
-        ("all on", on),
-        ("no countdown", off(|s| s.countdown = false)),
-        ("no clicking", off(|s| s.clicking = false)),
-        ("no recording", off(|s| s.recording = false)),
-        ("no playback", off(|s| s.playback = false)),
-        (
-            "all off",
-            off(|s| {
-                s.countdown = false;
-                s.clicking = false;
-                s.recording = false;
-                s.playback = false;
-            }),
-        ),
-    ];
-    // Each activity, what it shows with everything on, and the switch that
-    // turns it off.
-    let rows: [(Activity, Option<&str>, &str); 11] = [
-        (Idle, None, ""),
-        (StartingIn(5), Some("5"), "no countdown"),
-        (WaitingForRelease, None, ""),
-        (Opening, None, ""),
-        (Clicking, Some("pointer"), "no clicking"),
-        (RecordingIn(3), Some("3"), "no countdown"),
-        (Recording, Some("dot"), "no recording"),
-        (PlayingIn(120), Some("2m"), "no countdown"),
-        (PlayWaitingForRelease, None, ""),
-        (PlayOpening, None, ""),
-        (Playing, Some("triangle"), "no playback"),
-    ];
-    for (activity, with_all, switch) in rows {
-        for (name, settings) in switches {
-            let expected = with_all.filter(|_| name != switch && name != "all off");
-            let got = shown(&view_with(activity, settings));
-            assert_eq!(got.as_deref(), expected, "{activity:?} with {name}");
-        }
-    }
-    // The badge's colour is its job's, in the corner the settings name.
-    let colour = |activity| match wanted(&view_with(activity, all_on(Corner::BottomRight))) {
-        Some(Wanted::Badge { badge, corner }) => (badge.tile, corner),
-        other => panic!("{activity:?}: {other:?}"),
-    };
-    assert_eq!(colour(Clicking), (CLICKING, Corner::BottomRight));
-    assert_eq!(colour(Recording), (RECORDING, Corner::BottomRight));
-    assert_eq!(colour(Playing), (CLICKING, Corner::BottomRight));
 }
 
 #[tokio::test]

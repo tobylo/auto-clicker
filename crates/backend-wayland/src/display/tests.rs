@@ -15,7 +15,7 @@ use crate::client::fake::{
     A, B, BELOW, BOUND, C, Display, Fake, Ids, LEFT, Message, Name, OVERLAY, Offer, Place, RIGHT,
     SHELL, release, removed,
 };
-use crate::display::fit::Missing;
+use auto_clicker_core::on_screen::fit::Missing;
 
 mod badges;
 mod ends;
