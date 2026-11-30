@@ -98,7 +98,8 @@ pub async fn follow(
             if err.kind() == std::io::ErrorKind::NotConnected {
                 return;
             }
-            // Windows' queue was full: the next change tries again.
+            // Not expected: content whose post Windows refused is kept for
+            // the thread. The next change tries again.
             log::line(format_args!(
                 "auto-clicker: the tray was not updated: {err}"
             ));

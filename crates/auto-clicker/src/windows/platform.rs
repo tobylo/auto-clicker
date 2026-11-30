@@ -3,8 +3,8 @@
 //! decision 6): the daemon runs only with a watchdog attached, so no press
 //! is ever sent without one. Hotkeys are registered on the message thread
 //! (decision 9), but for while the settings window captures one, and the
-//! thread also reads the screens (decision 10) and what a recording reads
-//! (#142).
+//! thread also reads the screens (decision 10), shows the on-screen
+//! display (WN11) and reads what a recording reads (#142).
 //!
 //! What the thread says of the hotkeys and of a recording comes on one
 //! channel, in the order the thread heard it, each recording event stamped
@@ -22,13 +22,15 @@ use auto_clicker_backend_windows::{
     local_time,
 };
 use auto_clicker_core::controller::{
-    HotkeyReader, HotkeySender, InputLifetime, OpenInput, Platform, ReadInput, ReaderCommand,
+    HotkeyReader, HotkeySender, InputLifetime, LayoutSignal, LayoutWatch, OpenInput, Platform,
+    ReadInput, ReaderCommand, View,
 };
 use auto_clicker_core::hotkeys::{DeviceId, HotkeyEvent, HotkeyStatus, Unavailable};
 use auto_clicker_core::input::Input;
-use auto_clicker_core::message::NoScreens;
+use auto_clicker_core::message::{NoOnScreen, NoScreens};
+use auto_clicker_core::on_screen;
 use auto_clicker_core::recording::{Layout, LocalTime, RecordingFeed, Stamp, recordings_dir};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 /// The keys and buttons a recording reads, as one device: Windows keeps
 /// one key state for the whole system.
@@ -167,6 +169,29 @@ impl Platform for Windows {
 
     fn recordings_dir(&self) -> Option<PathBuf> {
         recordings_dir()
+    }
+
+    /// Windows shows the display on any desktop (WN11): a screen it cannot
+    /// show on is that screen's to log.
+    fn on_screen(&self) -> Result<(), NoOnScreen> {
+        Ok(())
+    }
+
+    /// The message thread tells the controller of new screens itself
+    /// ([`Platform::layout`]); this hands it what the view says should show
+    /// on them.
+    fn watch_layout(
+        &mut self,
+        _feed: RecordingFeed,
+        views: watch::Receiver<View>,
+        _changed: LayoutSignal,
+    ) -> LayoutWatch {
+        let thread = self.thread.get().cloned();
+        Box::pin(async move {
+            if let Some(thread) = thread {
+                on_screen::follow(views, thread).await;
+            }
+        })
     }
 }
 

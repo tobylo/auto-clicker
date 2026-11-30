@@ -102,22 +102,40 @@ pub trait Shows {
 
 /// Hands `display` what `views` says should show each time it changes,
 /// until the controller or the display is gone; when the controller goes,
-/// nothing shows (O7). It only reads the views (O1), sleeps while they do
-/// not change, and hands over nothing while nothing should show and
-/// nothing did.
+/// nothing shows (O7), whether this returns or is dropped with the
+/// controller before it saw the views close. It only reads the views (O1),
+/// sleeps while they do not change, and hands over nothing while nothing
+/// should show and nothing did.
 pub async fn follow(mut views: watch::Receiver<View>, display: impl Shows) {
-    let mut shown: Option<Wanted> = None;
+    let mut shown = Shown {
+        display,
+        wanted: None,
+    };
     loop {
         let now = wanted(&views.borrow_and_update());
-        if now != shown && !hand_over(&display, now, &mut shown) {
+        if now != shown.wanted && !hand_over(&shown.display, now, &mut shown.wanted) {
+            // Gone for good: nothing is left to take a hide.
+            shown.wanted = None;
             return;
         }
         if views.changed().await.is_err() {
             break;
         }
     }
-    if shown.is_some() {
-        let _ = display.show(None);
+}
+
+/// What the display was handed last; it is handed nothing once the
+/// follower ends, however it ends, if it showed something.
+struct Shown<D: Shows> {
+    display: D,
+    wanted: Option<Wanted>,
+}
+
+impl<D: Shows> Drop for Shown<D> {
+    fn drop(&mut self) {
+        if self.wanted.is_some() {
+            let _ = self.display.show(None);
+        }
     }
 }
 

@@ -41,7 +41,7 @@ use windows_sys::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetMessageW, KillTimer, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
-    PBT_POWERSETTINGCHANGE, PostMessageW, PostQuitMessage, RegisterClassW, SetTimer,
+    PBT_POWERSETTINGCHANGE, PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetTimer,
     UnregisterClassW, WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION, WM_POWERBROADCAST,
     WM_QUERYENDSESSION, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
     WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
@@ -50,8 +50,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::hotkeys::{self, Wanted};
 use crate::message::wide;
+use crate::on_screen;
 use crate::screens;
 use crate::session::{self, Heard, SessionState, query};
+use crate::slot::Slot;
 use crate::tray::{self, TrayContent, WM_TRAY_REFRESH};
 
 /// Posted by [`Remote::quit`]: destroy the window and end the thread.
@@ -209,14 +211,15 @@ pub struct Remote(Arc<Shared>);
 struct Shared {
     /// The window, until it is destroyed.
     window: Mutex<Option<Window>>,
-    /// The tray's content not yet taken by the thread: while it is there,
-    /// a refresh is on its way.
-    tray: Mutex<Option<TrayContent>>,
+    /// The tray's content not yet taken by the thread.
+    tray: Slot<TrayContent>,
     /// The hotkeys the runtime wants registered, and what for.
     hotkeys: Mutex<Wanted>,
     /// The screens as last read: when the window was made, and at each
     /// display change since.
     screens: Mutex<Result<Layout, NoScreens>>,
+    /// The on-screen display's slot.
+    on_screen: on_screen::Shared,
 }
 
 /// A window handle that may cross threads: Windows lets any thread post to
@@ -245,9 +248,10 @@ impl MessageThread {
     ) -> io::Result<MessageThread> {
         let remote = Remote(Arc::new(Shared {
             window: Mutex::new(None),
-            tray: Mutex::new(None),
+            tray: Slot::default(),
             hotkeys: Mutex::new(Wanted::default()),
             screens: Mutex::new(Err(NoScreens::NotWhole)),
+            on_screen: on_screen::Shared::default(),
         }));
         let (ready, readiness) = mpsc::channel();
         let (finished, done) = mpsc::channel();
@@ -309,19 +313,17 @@ impl Remote {
 
     /// Shows `content` in the tray: the thread takes the latest content
     /// when it gets to it, so content given meanwhile replaces this, and
-    /// one post is on its way at most.
+    /// one post is on its way at most. Content whose post Windows refused
+    /// (a full queue) is kept, and the thread takes it after the message in
+    /// hand ([`crate::slot`]).
     ///
     /// # Errors
-    /// The window is gone ([`io::ErrorKind::NotConnected`]), or Windows
-    /// refused the post; nothing is kept then, and the next content posts
-    /// again.
+    /// The window is gone ([`io::ErrorKind::NotConnected`]); nothing is
+    /// kept then, and the next content is told so too.
     pub fn show_tray(&self, content: TrayContent) -> io::Result<()> {
-        let mut slot = self.0.tray.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.replace(content).is_some() {
-            return Ok(());
-        }
-        self.post(WM_TRAY_REFRESH, 0, 0)
-            .inspect_err(|_| *slot = None)
+        self.tray_slot().give(content, "tray's content", || {
+            self.post(WM_TRAY_REFRESH, 0, 0)
+        })
     }
 
     /// Tells the thread's handler that an earlier watchdog is done
@@ -348,9 +350,28 @@ impl Remote {
         &self.0.hotkeys
     }
 
+    /// The tray's content not yet taken by the thread.
+    pub(crate) fn tray_slot(&self) -> &Slot<TrayContent> {
+        &self.0.tray
+    }
+
+    /// What the on-screen display shares ([`crate::on_screen`]).
+    pub(crate) fn on_screen(&self) -> &on_screen::Shared {
+        &self.0.on_screen
+    }
+
     /// The screens as last read ([`crate::screens`]).
     pub(crate) fn screens_slot(&self) -> &Mutex<Result<Layout, NoScreens>> {
         &self.0.screens
+    }
+
+    /// The window, and what it owes for content left waiting without a
+    /// post on its way ([`catch_up`]); `None` once the window is gone.
+    fn owed(&self) -> Option<(Window, Vec<u32>)> {
+        let window = (*self.0.window.lock().unwrap_or_else(PoisonError::into_inner))?;
+        let tray = self.tray_slot().missed().then_some(WM_TRAY_REFRESH);
+        let messages = tray.into_iter().chain(on_screen::owed(self)).collect();
+        Some((window, messages))
     }
 
     /// Posts `message` to the window, under the lock that its destruction
@@ -612,8 +633,30 @@ fn pump() -> Option<String> {
             _ => {
                 // SAFETY: `message` was just filled in by `GetMessageW`.
                 unsafe { DispatchMessageW(&message) };
+                catch_up();
             }
         }
+    }
+}
+
+/// Hands the window what waits for it without a post on its way: content
+/// whose post Windows refused (the queue was full, so more messages
+/// follow, and this runs after each), and the display's screens, read
+/// again when it was busy. Here, between messages, nothing is in use; the
+/// tray's menu, whose loop runs instead while it is open, has it done each
+/// time its loop goes idle (`WM_ENTERIDLE`). Sent, so the window
+/// procedure's guard covers what it does.
+#[allow(unsafe_code)]
+pub(crate) fn catch_up() {
+    let mut owed = None;
+    Remote::on_thread(|remote| owed = remote.owed());
+    let Some((Window(hwnd), messages)) = owed else {
+        return;
+    };
+    for message in messages {
+        // SAFETY: this thread's own window, so the procedure runs here and
+        // now; the message carries no pointer.
+        unsafe { SendMessageW(hwnd, message, 0, 0) };
     }
 }
 
@@ -644,6 +687,7 @@ unsafe extern "system" fn window_procedure(
 /// default.
 fn answer(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     let handled = tray::answer(hwnd, message, wparam, lparam)
+        .or_else(|| on_screen::answer(hwnd, message))
         .or_else(|| screens::answer(message))
         .map(Some)
         .or_else(|| hotkeys::answer(hwnd, message, wparam, lparam));
@@ -876,9 +920,11 @@ fn unwatch(hwnd: HWND) {
                 .window
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = None;
-            // Content no refresh will take: the next is told the window is
-            // gone. Any `show_tray` that posted finished under this lock.
-            *shared.0.tray.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            // Content nothing will take: the next is told the window is
+            // gone. Any `show_tray` or `show_on_screen` that posted
+            // finished under this lock.
+            shared.0.tray.take();
+            shared.on_screen().slot.take();
         }
     });
     // SAFETY: no arguments but the exit code.
@@ -889,6 +935,9 @@ fn unwatch(hwnd: HWND) {
 pub(crate) fn destroy(hwnd: HWND) {
     // What Windows sends while it takes the window apart is not news.
     READY.set(false);
+    // The display's windows and hook first: Windows would destroy the
+    // windows it owns, but not the hook.
+    on_screen::end(hwnd);
     // SAFETY: `hwnd` is this thread's window, destroyed on the thread that
     // created it; its `WM_DESTROY` undoes what it registered for.
     unsafe { DestroyWindow(hwnd) };
@@ -914,16 +963,7 @@ pub(crate) fn emit(event: WindowEvent) {
 
 /// The tray's content the runtime gave, if any is waiting.
 pub(crate) fn take_tray_content() -> Option<TrayContent> {
-    SHARED.with_borrow(|shared| {
-        shared.as_ref().and_then(|shared| {
-            shared
-                .0
-                .tray
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-        })
-    })
+    SHARED.with_borrow(|shared| shared.as_ref().and_then(|shared| shared.0.tray.take()))
 }
 
 /// The handler while it is called: put back when this is dropped, a panic

@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use windows_sys::Win32::System::RemoteDesktop::WTSSessionInfoEx;
-use windows_sys::Win32::UI::WindowsAndMessaging::WTS_SESSION_LOGON;
+use windows_sys::Win32::UI::WindowsAndMessaging::{WM_NULL, WTS_SESSION_LOGON};
 
 use super::*;
 use crate::tray::tests::content;
@@ -420,9 +420,9 @@ fn content_on_a_gone_window_is_not_kept() {
     let (thread, _received) = started();
     let remote = thread.remote();
     // Content the window never took before it went: dropped with it.
-    *remote.0.tray.lock().unwrap() = Some(content("never taken"));
+    remote.0.tray.fill_on_its_way(content("never taken"));
     thread.quit_and_join(ARRIVAL).unwrap();
-    assert!(remote.0.tray.lock().unwrap().is_none());
+    assert!(!remote.0.tray.waiting());
     for _ in 0..2 {
         let err = remote.show_tray(content("gone")).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotConnected);
@@ -438,8 +438,25 @@ fn content_given_while_a_refresh_is_on_its_way_only_replaces_it() {
     // only replaces it and posts nothing, which here, to a window that is
     // gone, would fail. (The window's end empties the slot; it is filled
     // again here to show that no post is made.)
-    *remote.0.tray.lock().unwrap() = Some(content("waiting"));
+    remote.0.tray.fill(content("waiting"));
     remote.show_tray(content("latest")).unwrap();
-    let kept = remote.0.tray.lock().unwrap().take().map(|c| c.title);
+    let kept = remote.0.tray.take().map(|c| c.title);
     assert_eq!(kept.as_deref(), Some("latest"));
+}
+
+#[test]
+fn content_a_refused_post_left_waiting_is_taken_after_the_next_message() {
+    let (thread, _received) = started();
+    let remote = thread.remote();
+    // Content in the slots and no post on its way, as a full queue leaves
+    // them; any other message wakes the thread.
+    remote.0.tray.fill(content("left waiting"));
+    remote.on_screen().slot.fill(None);
+    remote.post(WM_NULL, 0, 0).unwrap();
+    let deadline = Instant::now() + ARRIVAL;
+    while remote.0.tray.waiting() || remote.on_screen().slot.waiting() {
+        assert!(Instant::now() < deadline, "taken within {ARRIVAL:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread.quit_and_join(JOIN).unwrap();
 }
