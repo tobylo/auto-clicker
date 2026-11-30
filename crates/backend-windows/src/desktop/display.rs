@@ -27,6 +27,8 @@ use crate::on_screen::CLASS_PREFIX;
 
 /// Asks the window under to close.
 const WM_CLOSE_UNDER: u32 = WM_APP + 1;
+/// How long the window under may take to close: far above what it takes.
+const CLOSE: Duration = Duration::from_secs(10);
 
 static CLASSES: AtomicU64 = AtomicU64::new(0);
 /// The clicks and key-ups the window under got, and where the last click
@@ -150,6 +152,8 @@ pub fn gdi_objects() -> u32 {
 pub struct Under {
     window: usize,
     thread: Option<JoinHandle<()>>,
+    /// Hears once the thread is done.
+    ended: mpsc::Receiver<()>,
 }
 
 impl Under {
@@ -160,13 +164,18 @@ impl Under {
     /// The window could not be made.
     pub fn open(area: Area, topmost: bool) -> io::Result<Under> {
         let (ready, made) = mpsc::sync_channel(0);
-        let thread = thread::spawn(move || serve(area, topmost, &ready));
+        let (end, ended) = mpsc::channel();
+        let thread = thread::spawn(move || {
+            serve(area, topmost, &ready);
+            let _ = end.send(());
+        });
         let window = made
             .recv_timeout(Duration::from_secs(10))
             .map_err(|_| io::Error::other("the window was not made in time"))??;
         Ok(Under {
             window,
             thread: Some(thread),
+            ended,
         })
     }
 
@@ -201,7 +210,11 @@ impl Drop for Under {
     fn drop(&mut self) {
         // SAFETY: the window's thread destroys it on this message.
         let posted = unsafe { PostMessageW(self.hwnd(), WM_CLOSE_UNDER, 0, 0) } != 0;
-        if let Some(thread) = self.thread.take().filter(|_| posted) {
+        // Joined only once it said it is done, within a bound: a thread
+        // stalled in Windows is left to end with the process, so a failing
+        // test still reports.
+        let done = posted && self.ended.recv_timeout(CLOSE).is_ok();
+        if let Some(thread) = self.thread.take().filter(|_| done) {
             let _ = thread.join();
         }
     }
