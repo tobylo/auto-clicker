@@ -27,7 +27,7 @@
      - at 7.4 minutes, Settings (`SystemSettings.exe`), behind `ApplicationFrameHost.exe`, though no Settings window was shown.
 
      Windows Update's `MoUsoCoreWorker.exe` and several services were running then too, but woke DWM only through plain kernel waits.
-   - **Later they are rare and smaller.** In 17 minutes of hunting on two settled boots there was one cluster: 12 slow presses in 3 seconds, 30 minutes after a restart, with Explorer again reaching DWM's frame thread.
+   - **Later they were rarer and smaller.** In 17 minutes of hunting on two settled boots there was one cluster: 12 slow presses in 3 seconds, 30 minutes after a restart, with Explorer again reaching DWM's frame thread.
    - **A busy screen alone does not set them off.**
      - A window of the probe's own, redrawing at every vblank (300 frames a second), left all but 6 of 12,000 presses fast.
      - So did the same window drawing 3 frames and then resting (about 100 frames a second): all but 5 of 12,000 fast.
@@ -36,7 +36,7 @@
      - Its six missed runs had 4 to 44 slow presses each, and all fell in its first 7 minutes.
      - Two of them (11-plain and 17-plain) hold bursts.
      - Runs that passed had up to 6 slow presses.
-3. **A 10 ms run that holds a spell misses C02's bound.**
+3. **A 10 ms run that holds a spell can miss C02's bound.**
    - Measured at the receiver: b1's six missed runs, in 0007's traced runs, were those with the most slow presses (4 to 44), as decision 2 says.
    - Estimated from the probe: C02's rule was applied to the times its `SendInput` calls returned, in windows of 1000 presses, half overlapping. The receiver's arrivals were not used. 0007 measured the event reaching the window about 0.13 ms after the call returns at the median, and within 0.6 ms at every run's p99, so this is close but is not C02's own measurement.
      - Over the restarts without screenshots and the settled boots, every window with 6 or more slow presses missed (16 of 16), and none with fewer did (0 of 306).
@@ -46,7 +46,8 @@
 5. **The guide's condition:**
    - While Windows' own interface draws, a mouse button's press can wait a frame or two of the display, and a 10 ms run through such a spell can miss C02's bound. The program cannot prevent this.
    - On the measured PC, a frame was 3.3 ms at 300 Hz. At 60 Hz a frame is 16.7 ms, but a 60 Hz panel after a boot was not measured.
-   - It happens most in the first minutes after Windows starts, so before relying on clicks at 10 to 15 ms, wait until Windows has settled (about ten minutes on the measured PC). Later it happens rarely.
+   - It happens most in the first minutes after Windows starts, so before relying on clicks at 10 to 15 ms, wait until Windows has settled (about ten minutes on the measured PC).
+   - Waiting does not rule it out. In 17 minutes of hunting on settled boots, one smaller spell came 30 minutes after a restart and made an estimated two windows miss. How often it comes later is not known.
    - The guide gives this as measured on one PC, not as a promise.
 
 ## Results
@@ -102,5 +103,5 @@
 - **b1's slower sends.** In b1 a press took about 0.5 ms at the median, against about 0.2 ms on every boot since 27 November 08:36. Nothing measured here explains the difference, and it did not come back.
 - **WN06's misses of 26 November** (5 of 54 runs, p99 1.02 to 1.53 ms) are not explained.
   - They came 2 to 4.5 hours after a boot, while a Windows cumulative update installed (16:33 to 16:36, with a restart pending until 20:33), on a boot where sends took about 0.5 ms at the median.
-  - A rare later spell, like the one at 30 minutes, could have tipped them over, but their logs hold only each run's summary, so that cannot be checked.
+  - A later spell, like the one at 30 minutes, could have tipped them over, but their logs hold only each run's summary, so that cannot be checked.
   - No slice owns them. A boot like that one, with sends twice as slow at the median, has not come back since 27 November; until one does, there is nothing new to trace.
