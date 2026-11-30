@@ -477,6 +477,13 @@ pub(crate) fn answer(
         WM_INPUT_DEVICE_CHANGE if u32::try_from(wparam) == Ok(GIDC_REMOVAL) => {
             session_changed(hwnd);
         }
+        // A device's arrival is queued as raw input too (QS_RAWINPUT), so
+        // a held read waiting for the queue to empty is asked again; the
+        // message goes on to the default.
+        WM_INPUT_DEVICE_CHANGE => {
+            deliver(owed_reread(hwnd));
+            return None;
+        }
         _ => return None,
     }
     Some(Some(0))
@@ -596,9 +603,9 @@ fn reread(active: &Active) {
     }
 }
 
-/// The held read owed, if one is, once no `WM_INPUT` is queued, so what
-/// the state shows follows what was heard before it; until then each
-/// `WM_INPUT` handled asks again. Nothing is taken from the queue here, so
+/// The held read owed, if one is, once no raw input is queued, so what
+/// the state shows follows what was heard before it; until then each raw
+/// input message handled (`WM_INPUT`, `WM_INPUT_DEVICE_CHANGE`) asks again. Nothing is taken from the queue here, so
 /// hotkeys and input keep the order the loop gives them.
 fn owed_reread(hwnd: HWND) -> Vec<Sent> {
     if !REREAD.get() || input_queued() {
