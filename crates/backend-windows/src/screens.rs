@@ -18,6 +18,7 @@ use std::ptr::{null, null_mut};
 use std::sync::PoisonError;
 
 use auto_clicker_core::message::NoScreens;
+use auto_clicker_core::on_screen::placed::{BASE_DPI, Monitor};
 use auto_clicker_core::recording::{Layout, Output, Rect};
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -28,20 +29,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_DPICHANGE
 use windows_sys::core::BOOL;
 
 use crate::message_thread::{Remote, WindowEvent, emit};
-
-/// The DPI Windows calls 100 %.
-const BASE_DPI: u32 = 96;
-
-/// One monitor as Windows reports it: its rectangle on the virtual
-/// desktop, in physical pixels, and its effective DPI.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Monitor {
-    pub(crate) left: i32,
-    pub(crate) top: i32,
-    pub(crate) right: i32,
-    pub(crate) bottom: i32,
-    pub(crate) dpi: u32,
-}
 
 impl Remote {
     /// The screens as the thread last read them, without waiting: since
@@ -130,7 +117,7 @@ fn scale_milli(dpi: u32) -> Option<u32> {
 /// Every monitor Windows enumerates; `None` when the enumeration, or a
 /// monitor's description, failed.
 #[allow(unsafe_code)]
-fn monitors() -> Option<Vec<Monitor>> {
+pub(crate) fn monitors() -> Option<Vec<Monitor>> {
     let mut found = Found {
         monitors: Vec::new(),
         failed: false,

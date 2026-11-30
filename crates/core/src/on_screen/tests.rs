@@ -209,3 +209,18 @@ async fn a_controller_that_goes_while_nothing_shows_hands_over_nothing() {
     follower.await.unwrap();
     assert!(display.taken().is_empty());
 }
+
+#[tokio::test]
+async fn a_follower_dropped_with_the_controller_hides_what_it_showed() {
+    let on = OnScreenSettings::default();
+    let (views, read) = watch::channel(view_with(Activity::Clicking, on));
+    let display = Display::default();
+    let follower = tokio::spawn(follow(read, display.clone()));
+    settle().await;
+    assert_eq!(display.taken(), [some("pointer")]);
+    // The controller ends without the follower seeing the views close.
+    follower.abort();
+    assert!(follower.await.unwrap_err().is_cancelled());
+    assert_eq!(display.taken(), [None]);
+    drop(views);
+}
