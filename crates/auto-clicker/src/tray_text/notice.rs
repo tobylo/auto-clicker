@@ -116,6 +116,9 @@ fn stop(why: &Stop) -> String {
         }
         Stop::Screens(why) => format!("Klickandet stoppades: {}", point_screens(*why)),
         Stop::Hotkeys(why) => format!("Inspelningen stoppades: {}", unavailable(why)),
+        Stop::InputLost(why) => {
+            format!("Inspelningen stoppades: tangentbordet och musen kan inte läsas: {why}")
+        }
         Stop::Full => {
             "Inspelningen stoppades: den nådde den största storlek en inspelning får ha".to_owned()
         }

@@ -59,6 +59,8 @@ use auto_clicker_core::locale::Language;
 mod on_screen;
 #[path = "windows_daemon/positions.rs"]
 mod positions;
+#[path = "windows_daemon/recording.rs"]
+mod recording;
 #[path = "windows_daemon/resend.rs"]
 mod resend;
 #[path = "windows_daemon/settings.rs"]
@@ -675,7 +677,7 @@ fn every_tray_item_sends_what_it_sends_on_linux() {
         lines,
         [
             line("Start clicking", false),
-            // No positions until WN09b reads the pointer: as on Linux, it
+            // No positions until WN09c reads the pointer: as on Linux, it
             // says so.
             line("Record (movement only)", false),
             line("Play", false),
@@ -1073,14 +1075,12 @@ fn each_hotkey_starts_and_stops_its_job_while_another_window_has_focus() {
     released(VK_F13, Instant::now());
     stays_up();
     assert!(front.in_front(), "the window lost the focus");
-    // The recording hotkey reaches the controller too, which cannot
-    // record on Windows before WN09b names recordings by the local time.
+    // The recording hotkey records, and stops.
     let icon = promoted_icon(pid);
     combination(F7);
-    popup_once(pid, icon, |text| {
-        text.contains("Not recording: the clock could not be read")
-            || text.contains("Spelar inte in: klockan kunde inte läsas")
-    });
+    popup_once(pid, icon, |text| titled(text, "recording", "spelar in"));
+    combination(F7);
+    popup_once(pid, icon, |text| !titled(text, "recording", "spelar in"));
     drop(home);
 }
 

@@ -177,6 +177,7 @@ impl Said<'_> {
             Stop::LayoutUnknown => t.invoke_layout_unknown(),
             Stop::Screens(why) => t.invoke_run_failed_clicking(self.point_screens(*why)),
             Stop::Hotkeys(why) => t.invoke_recording_stopped(self.unavailable(why)),
+            Stop::InputLost(why) => t.invoke_recording_input_lost(s(why)),
             Stop::Full => t.invoke_recording_full(),
             Stop::Limit { minutes } => t.invoke_recording_limit(s(minutes)),
         }

@@ -195,6 +195,7 @@ pub(super) fn stops() -> Vec<Stop> {
         Stop::Screens(PointScreens::Unknown),
         Stop::Full,
         Stop::Limit { minutes: 60 },
+        Stop::InputLost(quoted()),
     ];
     all.extend(blocked().into_iter().map(Stop::Blocked));
     all.extend(refusals().into_iter().map(Stop::OwnKey));

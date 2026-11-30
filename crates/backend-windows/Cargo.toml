@@ -34,9 +34,13 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_RemoteDesktop",
     # Whether the user's desktop has input (OpenInputDesktop, decision 7).
     "Win32_System_StationsAndDesktops",
+    # The time now, in UTC, for naming recordings (#142).
+    "Win32_System_SystemInformation",
     # GUID_SESSION_DISPLAY_STATUS.
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    # The local time and its offset from UTC, for naming recordings (#142).
+    "Win32_System_Time",
     # SendInput (WN04), and the tray menu's double-click time, which tells
     # a click that closed it from one that opens it again.
     "Win32_UI_Input_KeyboardAndMouse",

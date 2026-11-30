@@ -368,6 +368,21 @@ impl Recorder {
         }
     }
 
+    /// Whether `device` holds the key or button with `code` as far as the
+    /// recorder knows: recorded as held, or left out as the start hotkey's
+    /// (before the device's first read, any key of the start hotkey).
+    pub fn knows_held(&self, device: DeviceId, code: u16) -> bool {
+        let first_read = !self.devices.contains_key(&device);
+        let recorded = codes::recordable(code).is_some_and(|item| {
+            self.devices
+                .get(&device)
+                .is_some_and(|held| held.contains(&item))
+        });
+        recorded
+            || self.excluded.contains(&(device, code))
+            || first_read && self.start_chord.contains(&code)
+    }
+
     /// The reader has read what every device held at the start: devices
     /// read from now on were not part of the start hotkey.
     pub fn start_read(&mut self) {

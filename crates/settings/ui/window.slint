@@ -159,6 +159,7 @@ export global Texts {
     public pure function layout-changed() -> string { @tr("Playback stopped: the screen layout changed") }
     public pure function layout-unknown() -> string { @tr("Playback stopped: the screen layout is no longer known") }
     public pure function recording-stopped(why: string) -> string { @tr("Recording stopped: {}", why) }
+    public pure function recording-input-lost(why: string) -> string { @tr("Recording stopped: the keyboard and mouse cannot be read: {}", why) }
     public pure function recording-full() -> string { @tr("Recording stopped: it reached the largest size a recording may have") }
     public pure function recording-limit(minutes: string) -> string { @tr("Recording stopped at its {}-minute limit", minutes) }
     public pure function played-held(seconds: string) -> string { @tr("Playing although the hotkey was still held after {} s; its keys mix into what plays", seconds) }

@@ -11,20 +11,20 @@
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::UI::Input::GetRegisteredRawInputDevices;
+use windows_sys::Win32::UI::Input::{GetRegisteredRawInputDevices, RAWINPUTDEVICE};
 
 use super::*;
 use crate::message_thread::tests::{ARRIVAL, JOIN, started};
 
 /// One test at a time: what they register is shared.
-static TURN: Mutex<()> = Mutex::new(());
+pub(super) static TURN: Mutex<()> = Mutex::new(());
 
 fn binding(text: &str) -> Binding {
     Binding::parse(text).unwrap()
 }
 
 /// Bindings nothing else on a test machine holds.
-fn rare() -> Bindings {
+pub(super) fn rare() -> Bindings {
     Bindings {
         toggle_clicking: binding("Ctrl+Alt+Shift+F21"),
         toggle_recording: binding("Ctrl+Alt+Shift+F22"),
@@ -33,12 +33,12 @@ fn rare() -> Bindings {
 }
 
 /// A table of this process alone: the program holds nothing.
-fn own() -> Arc<Table> {
+pub(super) fn own() -> Arc<Table> {
     Arc::new(Table::private())
 }
 
 /// A sink whose events arrive on a channel.
-fn sink() -> (Sink, mpsc::Receiver<HotkeyEvent>) {
+pub(super) fn sink() -> (Sink, mpsc::Receiver<HotkeyEvent>) {
     let (events, received) = mpsc::channel();
     let events = Mutex::new(events);
     let sink: Sink = Arc::new(move |event| {
@@ -53,7 +53,7 @@ fn next(received: &mpsc::Receiver<HotkeyEvent>) -> HotkeyEvent {
 
 /// How many kinds of raw input this process reads.
 #[allow(unsafe_code)]
-fn raw_registrations() -> u32 {
+pub(super) fn raw_registrations() -> u32 {
     let mut count = 0u32;
     let size = u32::try_from(size_of::<RAWINPUTDEVICE>()).unwrap();
     // SAFETY: a null buffer asks for the count alone.
@@ -62,7 +62,7 @@ fn raw_registrations() -> u32 {
 }
 
 /// Waits until this process reads `count` kinds of raw input.
-fn reads(count: u32) {
+pub(super) fn reads(count: u32) {
     let deadline = Instant::now() + ARRIVAL;
     while raw_registrations() != count {
         assert!(Instant::now() < deadline, "still {}", raw_registrations());
@@ -364,4 +364,132 @@ fn a_key_the_layouts_disagree_on_moves() {
     assert!(!moves(&[Some(0x75)]));
     // The function keys are the same key on every layout.
     assert_eq!(not_yet(binding("Ctrl+Shift+F7")), None);
+}
+
+#[test]
+fn heard_input_is_stamped_with_how_long_ago_it_happened() {
+    assert_eq!(super::age(100, 90), Duration::from_millis(10));
+    // The tick count wraps after 49.7 days.
+    assert_eq!(super::age(5, u32::MAX - 4), Duration::from_millis(10));
+    // A tick that reads as later is no time ago.
+    assert_eq!(super::age(90, 100), Duration::ZERO);
+}
+
+/// A key the recording heard at `tick`, sent nowhere; firing `action` when
+/// given.
+fn heard_key(code: u16, pressed: bool, fired: Option<Action>, tick: u32) -> Sent {
+    let nowhere: RecordSink = Arc::new(|_, _| {});
+    let input = KeyInput::new(code, pressed);
+    let input = match fired {
+        Some(action) => input.firing(action),
+        None => input,
+    };
+    Sent::Heard(nowhere, 1, Heard::Key(input), tick)
+}
+
+fn fired_event(action: Action) -> Sent {
+    let nowhere: Sink = Arc::new(|_| {});
+    Sent::Hotkey(nowhere, HotkeyEvent::Fired(action))
+}
+
+/// `sent` as what each is: a key `(code, pressed, fired)`, or the event.
+fn shown_sent(sent: &[Sent]) -> Vec<String> {
+    sent.iter()
+        .map(|one| match one {
+            Sent::Heard(_, _, Heard::Key(input), _) => {
+                format!("{} {} {}", input.code, input.pressed, input.fired.is_some())
+            }
+            Sent::Hotkey(_, event) => format!("{event:?}"),
+            Sent::Heard(..) => "other".to_owned(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_raw_firing_from_the_hotkeys_own_repeat_is_the_same_press_and_an_earlier_one_is_not() {
+    let stop = Action::ToggleRecording;
+    let f7 = 65;
+    let x = 45;
+    // The hotkey went down at 100; X at 200; its key repeated at 600 and
+    // fired from raw input, then came up.
+    let mut sent = vec![
+        heard_key(x, true, None, 200),
+        heard_key(f7, true, Some(stop), 600),
+        fired_event(stop),
+        heard_key(f7, false, None, 650),
+    ];
+    let mut times = vec![200, 600, 600, 650];
+    // The repeat's press is out, and where it was bounds the hotkey's;
+    // its event stands.
+    assert_eq!(same_press(&mut sent, &mut times, 100, stop), Some(1));
+    assert_eq!(
+        shown_sent(&sent),
+        ["45 true false", "Fired(ToggleRecording)", "65 false false"]
+    );
+    assert_eq!(times, [200, 600, 650]);
+    // A firing heard before the hotkey's own time is another press.
+    let mut sent = vec![heard_key(f7, true, Some(stop), 50), fired_event(stop)];
+    let mut times = vec![50, 50];
+    assert_eq!(same_press(&mut sent, &mut times, 100, stop), None);
+    assert_eq!(sent.len(), 2);
+    // Another action's firing is not this one's.
+    let mut sent = vec![fired_event(Action::ToggleClicking)];
+    let mut times = vec![600];
+    assert_eq!(same_press(&mut sent, &mut times, 100, stop), None);
+}
+
+#[test]
+fn the_recordings_press_goes_before_the_controllers_event() {
+    let stop = Action::ToggleRecording;
+    let mut sent = vec![
+        fired_event(stop),
+        heard_key(45, true, None, 0),
+        heard_key(65, true, Some(stop), 0),
+        heard_key(65, false, None, 0),
+    ];
+    press_before_its_event(&mut sent, stop);
+    assert_eq!(
+        shown_sent(&sent),
+        [
+            "45 true false",
+            "65 true true",
+            "Fired(ToggleRecording)",
+            "65 false false"
+        ]
+    );
+    // Already in order: left alone.
+    press_before_its_event(&mut sent, stop);
+    assert_eq!(
+        shown_sent(&sent)[1..3],
+        ["65 true true", "Fired(ToggleRecording)"]
+    );
+}
+
+#[test]
+fn a_hotkeys_press_never_goes_after_where_its_repeat_fired() {
+    let stop = Action::ToggleRecording;
+    let binding = Binding::parse("F7").unwrap();
+    let (f7, x) = (binding.key().code(), 45);
+    let press = || heard_key(f7, true, Some(stop), 100);
+    // In one tick: F7's repeat fired (taken out at index 0), then X, then
+    // F7 up. By the tick alone it would go before F7's release, after X.
+    let mut sent = vec![
+        heard_key(x, true, None, 100),
+        heard_key(x, false, None, 100),
+        heard_key(f7, false, None, 100),
+    ];
+    let firing = |latest| Firing {
+        press: press(),
+        at: 100,
+        latest,
+    };
+    place(&mut sent, &[100; 3], firing(0), binding);
+    assert_eq!(shown_sent(&sent)[0], format!("{f7} true true"));
+    // With no bound, the tick's rule stands.
+    let mut sent = vec![
+        heard_key(x, true, None, 100),
+        heard_key(f7, false, None, 100),
+    ];
+    place(&mut sent, &[100; 2], firing(2), binding);
+    assert_eq!(shown_sent(&sent)[1], format!("{f7} true true"));
 }

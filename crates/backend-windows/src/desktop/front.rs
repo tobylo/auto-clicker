@@ -15,8 +15,8 @@ use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_NOHOTKEYS, RegisterRaw
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
     GetMessageW, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOW, ShowWindow,
-    UnregisterClassW, WM_APP, WM_DESTROY, WM_KEYUP, WM_SYSKEYUP, WNDCLASSW, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    UnregisterClassW, WM_APP, WM_DESTROY, WM_KEYUP, WM_LBUTTONUP, WM_SYSKEYUP, WNDCLASSW,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use super::Area;
@@ -29,6 +29,8 @@ const WM_CLOSE_FRONT: u32 = WM_APP + 1;
 static CLASSES: AtomicU64 = AtomicU64::new(0);
 /// How many key-ups the test's windows were sent, by virtual key.
 static KEY_UPS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
+/// How many left button-ups the test's windows were sent.
+static LEFT_UPS: AtomicU32 = AtomicU32::new(0);
 
 /// The window, on a thread of its own, until dropped.
 pub struct Front {
@@ -72,6 +74,12 @@ impl Front {
         KEY_UPS
             .get(usize::from(key))
             .map_or(0, |count| count.load(Ordering::Acquire))
+    }
+
+    /// How many left button-ups the test's windows were sent since the
+    /// process started.
+    pub fn left_ups() -> u32 {
+        LEFT_UPS.load(Ordering::Acquire)
     }
 
     /// Whether it is the window in front.
@@ -210,6 +218,11 @@ unsafe extern "system" fn procedure(
             if let Some(count) = KEY_UPS.get(wparam) {
                 count.fetch_add(1, Ordering::AcqRel);
             }
+            // SAFETY: what Windows passed in.
+            unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
+        }
+        WM_LBUTTONUP => {
+            LEFT_UPS.fetch_add(1, Ordering::AcqRel);
             // SAFETY: what Windows passed in.
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }

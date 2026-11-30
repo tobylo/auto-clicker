@@ -20,6 +20,13 @@
 //! A recorder that fills up ([`Recorder::is_full`]) takes nothing more; the
 //! feed that filled it wakes the controller ([`RecordingSlot::filled`]),
 //! which stops and saves the recording, as at its time limit.
+//!
+//! A reader that hears the input on another thread (Windows' message
+//! thread) tags what it heard with the recording it was heard for, the
+//! count of starts and stops when that recording started
+//! ([`RecordingFeed::generation`]), and hands it over as [`Heard`]
+//! ([`RecordingFeed::heard`]): what was heard for a recording that has
+//! ended never reaches the next.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -27,7 +34,8 @@ use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
 
-use super::Recorder;
+use super::{KeyInput, Recorder};
+use crate::hotkeys::DeviceId;
 
 type Shared = Rc<RefCell<Option<Recorder>>>;
 
@@ -90,6 +98,12 @@ impl RecordingSlot {
         taken
     }
 
+    /// The count of starts and stops so far, as the feeds see it
+    /// ([`RecordingFeed::generation`]).
+    pub fn generation(&self) -> u64 {
+        *self.changes.borrow()
+    }
+
     /// Whether the recording that runs is full.
     pub fn is_full(&self) -> bool {
         self.recorder
@@ -148,6 +162,39 @@ impl RecordingFeed {
         self.moved.notified().await;
     }
 
+    /// The count of starts and stops so far: while a recording runs, the
+    /// one that identifies it.
+    pub fn generation(&self) -> u64 {
+        *self.changes.borrow()
+    }
+
+    /// Hands what was heard when and for the recording `stamp` says to the
+    /// recorder, if that recording still runs. Every key `device` holds is
+    /// one device's: on Windows, the system's.
+    pub fn heard(&self, device: DeviceId, stamp: Stamp, heard: Heard) {
+        let Stamp { recording, time } = stamp;
+        if !self.recording() || self.generation() != recording {
+            return;
+        }
+        match heard {
+            Heard::Key(input) => self.with(|recorder| recorder.key(device, input, time)),
+            Heard::Motion { dx, dy } => self.motion_read(time, dx, dy),
+            Heard::Wheel(notches) => self.with(|recorder| recorder.wheel(time, notches)),
+            Heard::Held(held) => self.with(|recorder| {
+                // What the state cannot tell keeps what was heard of it,
+                // and the start hotkey's key stays left out.
+                let kept: Vec<u16> = (held.unsure.iter().copied())
+                    .filter(|&code| recorder.knows_held(device, code))
+                    .collect();
+                let holds = |code| held.down.contains(&code) || kept.contains(&code);
+                recorder.resync(device, holds, time);
+                // Read once at the start, and again after a reset: either
+                // way every device has been read.
+                recorder.start_read();
+            }),
+        }
+    }
+
     /// Waits until a recording started or stopped since this was last
     /// called (or since the feed was made). Never resolves once the slot is
     /// gone.
@@ -156,6 +203,41 @@ impl RecordingFeed {
             std::future::pending::<()>().await;
         }
     }
+}
+
+/// When something was heard, and for which recording: the
+/// [`RecordingFeed::generation`] that named it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub recording: u64,
+    pub time: Duration,
+}
+
+/// What a reader heard for a recording, without its time.
+///
+/// Deliberately without `Debug`: a key heard can never be printed.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// A key or button went down or came up, or a press fired a hotkey.
+    Key(KeyInput),
+    /// Relative pointer motion.
+    Motion { dx: i32, dy: i32 },
+    /// Whole wheel notches; positive scrolls up.
+    Wheel(i32),
+    /// What is held now, as the system's key state says: at the start,
+    /// and again whenever what was heard may have missed a change.
+    Held(HeldNow),
+}
+
+/// The keys and buttons held now, by their codes.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct HeldNow {
+    /// Held.
+    pub down: Vec<u16>,
+    /// Held or not: the state says only that one of the keys that share
+    /// a virtual key is down (Home or keypad 7). Each stays as it was
+    /// heard, so a reset neither presses nor releases it.
+    pub unsure: Vec<u16>,
 }
 
 #[cfg(test)]
@@ -242,6 +324,182 @@ mod tests {
                 .finish(Ending::At(Duration::from_millis(5)))
                 .unwrap()
                 .is_some()
+        );
+    }
+
+    fn held_now(down: Vec<u16>, unsure: Vec<u16>) -> HeldNow {
+        HeldNow { down, unsure }
+    }
+
+    /// Heard `millis` ms in, for the recording `recording` names.
+    fn at(recording: u64, millis: u64) -> Stamp {
+        Stamp {
+            recording,
+            time: Duration::from_millis(millis),
+        }
+    }
+
+    #[test]
+    fn what_was_heard_reaches_only_the_recording_it_was_heard_for() {
+        use crate::input::{Button, Held, Key};
+        use crate::recording::Change;
+        let ms = Duration::from_millis;
+        let device = DeviceId(0);
+        let slot = RecordingSlot::new();
+        let feed = slot.feed();
+        let w = Key::from_name("w").unwrap().code();
+        let left = Button::Left.code();
+        // Nothing runs: nothing is fed, whatever it names.
+        feed.heard(device, at(feed.generation(), 1), Heard::Wheel(1));
+        slot.start(recorder());
+        let first = feed.generation();
+        drop(slot.take());
+        slot.start(recorder());
+        let second = feed.generation();
+        assert_ne!(first, second);
+        // Heard for the recording that ended: dropped.
+        feed.heard(device, at(first, 2), Heard::Wheel(5));
+        // What is held at the start is pressed then, and the reader has
+        // read every device.
+        feed.heard(
+            device,
+            at(second, 3),
+            Heard::Held(held_now(vec![w], Vec::new())),
+        );
+        feed.heard(device, at(second, 4), Heard::Motion { dx: 2, dy: -1 });
+        feed.heard(device, at(second, 5), Heard::Key(KeyInput::press(left)));
+        feed.heard(device, at(second, 6), Heard::Key(KeyInput::release(left)));
+        feed.heard(device, at(second, 7), Heard::Wheel(-2));
+        // A reset that finds W up releases it.
+        feed.heard(device, at(second, 8), Heard::Held(HeldNow::default()));
+        let recording = slot
+            .take()
+            .unwrap()
+            .finish(Ending::At(ms(9)))
+            .unwrap()
+            .unwrap();
+        let changes: Vec<(u64, Change)> = recording
+            .events()
+            .iter()
+            .map(|event| (event.at / 1000, event.change))
+            .collect();
+        let key = Held::Key(Key::new(w).unwrap());
+        assert_eq!(
+            changes,
+            [
+                (3, Change::Press(key)),
+                (4, Change::Move { dx: 2, dy: -1 }),
+                (5, Change::Press(Held::Button(Button::Left))),
+                (6, Change::Release(Held::Button(Button::Left))),
+                (7, Change::Wheel(-2)),
+                (8, Change::Release(key)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_held_read_at_the_start_leaves_the_start_hotkeys_keys_out() {
+        let ms = Duration::from_millis;
+        let device = DeviceId(0);
+        let bindings = Bindings::default();
+        let chord = bindings.toggle_recording;
+        let slot = RecordingSlot::new();
+        let feed = slot.feed();
+        slot.start(Recorder::new(
+            bindings,
+            Duration::ZERO,
+            created(),
+            Some(chord),
+        ));
+        let mut held: Vec<u16> = chord.modifiers().iter().flat_map(|m| m.codes()).collect();
+        held.push(chord.key().code());
+        feed.heard(
+            device,
+            at(feed.generation(), 1),
+            Heard::Held(held_now(held.clone(), Vec::new())),
+        );
+        // Their releases are dropped with them.
+        for &code in &held {
+            let stamp = at(feed.generation(), 2);
+            feed.heard(device, stamp, Heard::Key(KeyInput::release(code)));
+        }
+        let recording = slot.take().unwrap().finish(Ending::At(ms(3))).unwrap();
+        assert!(recording.is_none(), "kept some of the start hotkey");
+    }
+
+    #[test]
+    fn a_start_hotkey_key_the_state_cannot_tell_apart_stays_left_out() {
+        let ms = Duration::from_millis;
+        let device = DeviceId(0);
+        let bindings = Bindings::default();
+        let chord = bindings.toggle_recording;
+        let slot = RecordingSlot::new();
+        let feed = slot.feed();
+        slot.start(Recorder::new(
+            bindings,
+            Duration::ZERO,
+            created(),
+            Some(chord),
+        ));
+        let now = feed.generation();
+        let modifiers: Vec<u16> = chord.modifiers().iter().flat_map(|m| m.codes()).collect();
+        let key = chord.key().code();
+        // Its key shares a virtual key with another (as Enter does).
+        let unsure = || held_now(modifiers.clone(), vec![key]);
+        feed.heard(device, at(now, 1), Heard::Held(unsure()));
+        // A reset while it is still down keeps it out, and so does its
+        // repeat and release.
+        feed.heard(device, at(now, 2), Heard::Held(unsure()));
+        feed.heard(device, at(now, 3), Heard::Key(KeyInput::press(key)));
+        feed.heard(device, at(now, 4), Heard::Key(KeyInput::release(key)));
+        for &code in &modifiers {
+            feed.heard(device, at(now, 5), Heard::Key(KeyInput::release(code)));
+        }
+        let recording = slot.take().unwrap().finish(Ending::At(ms(6))).unwrap();
+        assert!(recording.is_none(), "kept some of the start hotkey");
+    }
+
+    #[test]
+    fn a_key_the_state_cannot_tell_apart_stays_as_it_was_heard() {
+        use crate::input::{Held, Key};
+        use crate::recording::Change;
+        let device = DeviceId(0);
+        let code = |name| Key::from_name(name).unwrap().code();
+        let (home, kp7) = (code("home"), code("kp7"));
+        let slot = RecordingSlot::new();
+        let feed = slot.feed();
+        slot.start(recorder());
+        let now = feed.generation();
+        // Unsure at the start: neither is pressed.
+        feed.heard(
+            device,
+            at(now, 1),
+            Heard::Held(held_now(Vec::new(), vec![home, kp7])),
+        );
+        feed.heard(device, at(now, 2), Heard::Key(KeyInput::press(home)));
+        // A reset that cannot tell them apart keeps Home down, and KP7 up.
+        feed.heard(
+            device,
+            at(now, 3),
+            Heard::Held(held_now(Vec::new(), vec![home, kp7])),
+        );
+        // Their key up: both are up.
+        feed.heard(device, at(now, 4), Heard::Held(HeldNow::default()));
+        let recording = slot
+            .take()
+            .unwrap()
+            .finish(Ending::At(Duration::from_millis(5)));
+        let changes: Vec<(u64, Change)> = recording
+            .unwrap()
+            .unwrap()
+            .events()
+            .iter()
+            .map(|event| (event.at / 1000, event.change))
+            .collect();
+        let home = Held::Key(Key::new(home).unwrap());
+        assert_eq!(
+            changes,
+            [(2, Change::Press(home)), (4, Change::Release(home))]
         );
     }
 
