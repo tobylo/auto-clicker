@@ -339,7 +339,7 @@ fn unreadable_monitors_or_every_screen_refused_keep_nothing_on_top() {
 }
 
 #[test]
-fn a_monitor_that_changes_alone_is_the_only_one_drawn_again() {
+fn any_change_of_the_screens_retries_every_monitor() {
     let mut fake = Fake {
         refuses: BTreeSet::from([1]),
         ..Fake::default()
@@ -348,26 +348,15 @@ fn a_monitor_that_changes_alone_is_the_only_one_drawn_again() {
     placed.show(Some(badge(Corner::TopLeft)), two, &mut fake);
     fake.take();
     fake.refuses.clear();
-    // The first resizes: it alone is drawn again; the refused one waits.
+    // Only the first changed, but the second may be a monitor that replaced
+    // the one before: both are drawn.
     let first_resized = || {
         let mut screens = two()?;
         screens[0] = monitor((0, 0), (2560, 1440), 96);
         Some(screens)
     };
     placed.screens_changed(first_resized, &mut fake);
-    assert_eq!(drawn(&fake.take()), [0]);
-    assert_eq!(
-        placed.each(),
-        [Each::Shown, Each::Missing(Missing::Refused)]
-    );
-    // Its own change of DPI retries it, and leaves the first alone.
-    let second_scaled = || {
-        let mut screens = first_resized()?;
-        screens[1].dpi = 192;
-        Some(screens)
-    };
-    placed.screens_changed(second_scaled, &mut fake);
-    assert_eq!(drawn(&fake.take()), [1]);
+    assert_eq!(drawn(&fake.take()), [0, 1]);
     assert_eq!(placed.each(), [Each::Shown, Each::Shown]);
 }
 
