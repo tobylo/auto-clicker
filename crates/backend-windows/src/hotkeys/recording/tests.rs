@@ -4,8 +4,11 @@
 //! with the hotkeys' tests:
 //!
 //! ```text
-//! scripts/windows-vm/vm run --timeout 900 --workdir 'C:\work\<dir>' -- cargo test --locked -p auto-clicker-backend-windows hotkeys:: -- --ignored --test-threads=1
+//! scripts/windows-vm/vm run --timeout 900 --workdir 'C:\work\<dir>' -- cargo test --locked -p auto-clicker-backend-windows hotkeys:: -- --ignored --test-threads=1 --skip a_real_mouses_motion_is_heard_as_relative_motion
 //! ```
+//!
+//! `a_real_mouses_motion_is_heard_as_relative_motion` needs the owner to
+//! move a real mouse, so it runs alone on the PC (`scripts/windows-pc/pc run`).
 
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
@@ -91,6 +94,20 @@ fn a_keypad_key_is_down_under_its_number_while_numlock_is_on() {
     for name in ["home", "kpminus", "kpplus", "kpenter", "7"] {
         assert_eq!(number(name), None, "{name}");
     }
+}
+
+#[test]
+fn a_key_output_sends_by_anothers_code_counts_as_held_by_the_program() {
+    let table = Table::private();
+    let (f24, zenkaku) = (Key::from_name("f24").unwrap(), Key::new(85).unwrap());
+    assert!(!owes(&table, f24));
+    // Output sends Zenkaku/Hankaku as F24's scan code: the state shows F24.
+    table.press(Held::Key(zenkaku));
+    assert!(owes(&table, f24));
+    table.press(Held::Key(f24));
+    assert!(owes(&table, f24));
+    // Another key is not the program's.
+    assert!(!owes(&table, Key::from_name("f23").unwrap()));
 }
 
 #[test]

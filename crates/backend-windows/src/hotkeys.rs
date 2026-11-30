@@ -46,8 +46,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, EVENT_SYSTEM_DESKTOPSWITCH, GIDC_REMOVAL, GetMessageTime, GetQueueStatus, MSG,
-    PM_REMOVE, PeekMessageW, PostQuitMessage, QS_RAWINPUT, WINEVENT_OUTOFCONTEXT, WM_APP,
-    WM_HOTKEY, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_QUIT,
+    PM_REMOVE, PeekMessageW, PostQuitMessage, QS_HOTKEY, QS_RAWINPUT, WINEVENT_OUTOFCONTEXT,
+    WM_APP, WM_HOTKEY, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_QUIT,
 };
 
 use crate::message_thread::Remote;
@@ -762,12 +762,18 @@ fn owed_reread(hwnd: HWND) -> Vec<Sent> {
     if !REREAD.get() || input_queued() {
         return Vec::new();
     }
-    REREAD.set(false);
     TICK.set(tick_now());
-    with_active(hwnd, |active, _| match active.recording {
+    let read = with_active(hwnd, |active, _| match active.recording {
         Some(_) => vec![Said::Heard(Recording::held(&active.own))],
         None => Vec::new(),
-    })
+    });
+    // A key that went down while the state was read may be a hotkey's,
+    // whose press raw input never shows: read again once it is handled.
+    if input_queued() {
+        return Vec::new();
+    }
+    REREAD.set(false);
+    read
 }
 
 /// A key raw input reported, to the hotkeys and then the recording. The
@@ -801,13 +807,14 @@ fn key_input(active: &mut Active, key: &RawKey, keyboard: &mut RawKeyboard<'_>) 
     said
 }
 
-/// Whether raw input waits in this thread's queue. Takes nothing, and
-/// handles no sent message.
+/// Whether raw input or a hotkey waits in this thread's queue. Takes
+/// nothing, and handles no sent message.
 #[allow(unsafe_code)]
 fn input_queued() -> bool {
+    let waiting = QS_RAWINPUT | QS_HOTKEY;
     // SAFETY: plain call. The high word holds what is in the queue now.
-    let status = unsafe { GetQueueStatus(QS_RAWINPUT) };
-    (status >> 16) & QS_RAWINPUT != 0
+    let status = unsafe { GetQueueStatus(waiting) };
+    (status >> 16) & waiting != 0
 }
 
 /// Handles every `WM_INPUT` waiting in the queue, in order. Each takes

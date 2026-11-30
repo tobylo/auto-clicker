@@ -187,7 +187,7 @@ fn held(own: &Table) -> HeldNow {
             true => Some((key, true)),
             false => down(vk).then(|| (key, alone(vk))),
         })
-        .filter(|&(key, _)| !own.owes(Held::Key(key)))
+        .filter(|&(key, _)| !owes(own, key))
         .partition(|&(_, sure)| sure);
     let buttons = BUTTONS
         .iter()
@@ -215,6 +215,17 @@ fn number_key(key: Key) -> Option<u16> {
         _ => return None,
     };
     Some(VK_NUMPAD0 + digit)
+}
+
+/// Whether the program holds `key`, as the watchdog's table says: itself,
+/// or a key output sends by the same code (Zenkaku/Hankaku goes as F24's
+/// scan code), which the state shows as `key`.
+fn owes(own: &Table, key: Key) -> bool {
+    let sent_as = keys::code(key);
+    own.owes(Held::Key(key))
+        || keys::sendable()
+            .filter(|&other| other != key && keys::code(other) == sent_as)
+            .any(|other| own.owes(Held::Key(other)))
 }
 
 /// Whether raw input reports `key` as itself.
