@@ -2,7 +2,7 @@
 //! and on the PC (`#[ignore]`d), from the dev box:
 //!
 //! ```text
-//! scripts/windows-vm/vm run --timeout 900 --workdir 'C:\work\<dir>' -- cargo test --locked -p auto-clicker-backend-windows on_screen -- --ignored --test-threads=1 --nocapture
+//! scripts/windows-vm/vm run --timeout 900 --workdir 'C:\work\<dir>' -- cargo test --locked -p auto-clicker-backend-windows on_screen -- --ignored --test-threads=1 --nocapture --skip a_screen_change
 //! ```
 
 use std::thread::sleep;
@@ -302,7 +302,10 @@ fn a_countdown_that_ticks_keeps_no_drawing_behind() {
     let monitors = monitors();
     let (thread, _received) = started();
     let remote = thread.remote();
+    // Counted as shown first, so the count of none that follows is the
+    // hide's.
     let hidden = |remote: &Remote| {
+        exist(remote, (monitors.len(), true));
         remote.show_on_screen(None).unwrap();
         exist(remote, (0, false));
     };
