@@ -99,6 +99,14 @@ fn what_shows_for_every_activity_with_each_switch_on_and_off() {
     assert_eq!(colour(Clicking), (CLICKING, Corner::BottomRight));
     assert_eq!(colour(Recording), (RECORDING, Corner::BottomRight));
     assert_eq!(colour(Playing), (CLICKING, Corner::BottomRight));
+    // The countdown's colour is its job's too: red before a recording.
+    let countdown = |activity| match wanted(&view_with(activity, all_on(Corner::TopLeft))) {
+        Some(Wanted::Countdown { colour, .. }) => colour,
+        other => panic!("{activity:?}: {other:?}"),
+    };
+    assert_eq!(countdown(StartingIn(5)), CLICKING);
+    assert_eq!(countdown(RecordingIn(3)), RECORDING);
+    assert_eq!(countdown(PlayingIn(4)), CLICKING);
 }
 
 /// A display that notes what it is handed, failing as told.

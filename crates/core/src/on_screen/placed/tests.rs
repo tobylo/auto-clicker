@@ -317,7 +317,10 @@ fn past_the_most_monitors_a_layout_holds_the_rest_show_nothing() {
         Some(screens.collect())
     };
     placed.show(Some(countdown(3)), many, &mut fake);
-    assert_eq!(drawn(&fake.take()).len(), MAX_OUTPUTS);
+    let calls = fake.take();
+    assert_eq!(drawn(&calls).len(), MAX_OUTPUTS);
+    // The one past the most never had a window to remove.
+    assert!(!calls.contains(&Call::Remove(MAX_OUTPUTS)), "{calls:?}");
     assert_eq!(placed.each().last(), Some(&Each::Missing(Missing::TooMany)));
 }
 
@@ -366,4 +369,55 @@ fn a_monitor_that_changes_alone_is_the_only_one_drawn_again() {
     placed.screens_changed(second_scaled, &mut fake);
     assert_eq!(drawn(&fake.take()), [1]);
     assert_eq!(placed.each(), [Each::Shown, Each::Shown]);
+}
+
+#[test]
+fn a_monitor_added_retries_one_that_could_not_show() {
+    let mut fake = Fake {
+        refuses: BTreeSet::from([1]),
+        ..Fake::default()
+    };
+    let mut placed = Placed::default();
+    placed.show(Some(badge(Corner::TopLeft)), two, &mut fake);
+    fake.take();
+    fake.refuses.clear();
+    // The two stay as they were, and a third comes: all three are drawn.
+    let three = || {
+        let mut screens = two()?;
+        screens.push(monitor((-1280, 0), (1280, 1024), 96));
+        Some(screens)
+    };
+    placed.screens_changed(three, &mut fake);
+    assert_eq!(drawn(&fake.take()), [0, 1, 2]);
+    assert_eq!(placed.each(), [Each::Shown; 3]);
+}
+
+#[test]
+fn a_screen_without_a_window_has_none_removed() {
+    let mut fake = Fake {
+        refuses: BTreeSet::from([1]),
+        ..Fake::default()
+    };
+    let mut placed = Placed::default();
+    placed.show(Some(badge(Corner::TopLeft)), two, &mut fake);
+    fake.take();
+    // The refused one goes: it had no window to take.
+    let first = || Some(vec![monitor((0, 0), (1920, 1080), 96)]);
+    placed.screens_changed(first, &mut fake);
+    assert!(!fake.take().contains(&Call::Remove(1)));
+    // Shown again, refused again, then nothing: only the shown one goes.
+    placed.screens_changed(two, &mut fake);
+    fake.take();
+    placed.show(None, unread, &mut fake);
+    assert_eq!(fake.take(), [Call::Remove(0), Call::OnTop(false)]);
+}
+
+#[test]
+fn the_same_show_after_nothing_draws_again() {
+    let (mut placed, mut fake) = (Placed::default(), Fake::default());
+    placed.show(Some(badge(Corner::TopLeft)), two, &mut fake);
+    placed.show(None, unread, &mut fake);
+    fake.take();
+    placed.show(Some(badge(Corner::TopLeft)), two, &mut fake);
+    assert_eq!(drawn(&fake.take()), [0, 1]);
 }
