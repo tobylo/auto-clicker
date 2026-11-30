@@ -20,7 +20,7 @@
    - A press's `SendInput` waits for DWM's hit test (0008). In a spell, the hit test of a slow press comes only after DWM has composed one or two frames, so the press waits up to about two of the panel's frames: 1 to 7 ms at 300 Hz.
    - Presses that DWM answers at once stay at about 0.2 ms.
    - **Releases.** In two bursts, five releases each took 1.2 to 4.4 ms. Each had a DWM hit test and a composed frame inside the call, and other programs' threads woke the sender through win32k several times during it. What they waited on is not determined.
-2. **Spells come while Windows' own interface makes DWM compose.**
+2. **Spells came while Windows' own interface was drawing.** The traces show which programs woke DWM's frame thread in each spell. No test made those programs draw on demand, so they are what was drawing then, not a proven cause.
    - **After a restart they are dense.** Bursts of one to three seconds came at the same times after boot, to within seconds: at about 1.2 and 5.2 minutes after each of three restarts, and at 7.4 minutes after restarts 2 and 3 (restart 1's hunts had stopped by then), with a looser cluster at 2.2 minutes after restart 3. In each, a Windows program reached DWM's frame thread through win32k or the graphics driver:
      - at 1.2 minutes, the Widgets board (`WidgetBoard.exe`), whose taskbar button switched between the weather and an alert;
      - at 5.2 minutes, Explorer;
