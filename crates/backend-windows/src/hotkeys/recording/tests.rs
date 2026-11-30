@@ -125,6 +125,27 @@ fn with_the_key_state_out_of_reach_every_key_and_button_is_unsure() {
 }
 
 #[test]
+fn a_read_taken_while_input_waited_presses_nothing() {
+    let read = Heard::Held(HeldNow {
+        down: vec![1, 2],
+        unsure: vec![3],
+    });
+    let Heard::Held(held) = Recording::unsure(read) else {
+        panic!("not a held state");
+    };
+    assert!(held.down.is_empty());
+    assert_eq!(held.unsure, [3, 1, 2]);
+}
+
+#[test]
+fn a_key_with_no_virtual_key_is_always_unsure() {
+    // Katakana (93) comes with no virtual key on a US layout: no state.
+    let held = held_in(&Table::private(), true);
+    assert!(held.unsure.contains(&93), "{:?}", held.unsure);
+    assert!(!held.down.contains(&93));
+}
+
+#[test]
 fn the_wheel_keeps_what_falls_short_of_a_notch_either_way() {
     let mut recording = recording();
     let turn =
@@ -642,10 +663,17 @@ impl Drop for KeyUp {
     }
 }
 
-/// The last held state among `all`, for recording `id`.
+/// The last held state among `all`, for recording `id`, without the keys
+/// the layout gives no virtual key, which are always unsure.
 fn last_held(all: &[Got], id: u64) -> HeldNow {
     match all.last() {
-        Some(Got::Heard(heard_for, Heard::Held(held))) if *heard_for == id => held.clone(),
+        Some(Got::Heard(heard_for, Heard::Held(held))) if *heard_for == id => {
+            let mapped = |code: &u16| Key::new(*code).is_none_or(|key| virtual_key(key).is_some());
+            HeldNow {
+                down: held.down.iter().copied().filter(mapped).collect(),
+                unsure: held.unsure.iter().copied().filter(mapped).collect(),
+            }
+        }
         _ => panic!("no held state"),
     }
 }

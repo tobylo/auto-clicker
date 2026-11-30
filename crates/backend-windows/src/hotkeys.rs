@@ -450,10 +450,19 @@ fn record(hwnd: HWND, active: &mut Active, wanted: Option<(u64, RecordSink)>) ->
         return Vec::new();
     };
     active.recording = Recording::start(id, sink, hwnd);
-    match active.recording {
-        Some(_) => vec![Said::Heard(Recording::held(&active.own))],
-        None => Vec::new(),
+    if active.recording.is_none() {
+        return Vec::new();
     }
+    let read = Recording::held(&active.own);
+    if !queued(QS_HOTKEY) {
+        return vec![Said::Heard(read)];
+    }
+    // A key that went down while the state was read may be a hotkey's,
+    // whose press shows only as its WM_HOTKEY: it presses nothing yet, and
+    // is read again once the queue is handled. (Raw input is queued here
+    // anyway: registering queues each device's arrival.)
+    REREAD.set(true);
+    vec![Said::Heard(Recording::unsure(read))]
 }
 
 /// Stops reading for a reader, or a recording, the slot no longer names: a
@@ -807,11 +816,15 @@ fn key_input(active: &mut Active, key: &RawKey, keyboard: &mut RawKeyboard<'_>) 
     said
 }
 
-/// Whether raw input or a hotkey waits in this thread's queue. Takes
-/// nothing, and handles no sent message.
-#[allow(unsafe_code)]
+/// Whether raw input or a hotkey waits in this thread's queue.
 fn input_queued() -> bool {
-    let waiting = QS_RAWINPUT | QS_HOTKEY;
+    queued(QS_RAWINPUT | QS_HOTKEY)
+}
+
+/// Whether a message of the `QS_*` kinds `waiting` is in this thread's
+/// queue. Takes nothing, and handles no sent message.
+#[allow(unsafe_code)]
+fn queued(waiting: u32) -> bool {
     // SAFETY: plain call. The high word holds what is in the queue now.
     let status = unsafe { GetQueueStatus(waiting) };
     (status >> 16) & waiting != 0

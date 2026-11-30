@@ -143,6 +143,21 @@ impl Recording {
     pub(super) fn held(own: &Table) -> Heard {
         Heard::Held(held(own))
     }
+
+    /// `read`, with every key it holds unsure: the recorder keeps them as
+    /// it heard them.
+    pub(super) fn unsure(read: Heard) -> Heard {
+        match read {
+            Heard::Held(HeldNow { down, mut unsure }) => {
+                unsure.extend(down);
+                Heard::Held(HeldNow {
+                    down: Vec::new(),
+                    unsure,
+                })
+            }
+            other => other,
+        }
+    }
 }
 
 impl Drop for Recording {
@@ -180,9 +195,17 @@ fn held(own: &Table) -> HeldNow {
 /// every key up whatever is held, so every key and button is unsure and
 /// stays as it was heard.
 fn held_in(own: &Table, observable: bool) -> HeldNow {
-    let keys: Vec<_> = keys::sendable()
-        .filter(|&key| read_back(key))
-        .filter_map(|key| Some((key, virtual_key(key)?)))
+    let readable: Vec<Key> = keys::sendable().filter(|&key| read_back(key)).collect();
+    let keys: Vec<(Key, u16)> = readable
+        .iter()
+        .filter_map(|&key| Some((key, virtual_key(key)?)))
+        .collect();
+    // A key the layout gives no virtual key (one raw input reads by its
+    // scan code) has no state to read.
+    let unmapped: Vec<u16> = readable
+        .iter()
+        .filter(|&&key| virtual_key(key).is_none())
+        .map(|key| key.code())
         .collect();
     if !observable {
         let buttons = BUTTONS.iter().map(|&(_, _, button, _)| button.code());
@@ -191,6 +214,7 @@ fn held_in(own: &Table, observable: bool) -> HeldNow {
             unsure: keys
                 .iter()
                 .map(|(key, _)| key.code())
+                .chain(unmapped)
                 .chain(buttons)
                 .collect(),
         };
@@ -217,7 +241,11 @@ fn held_in(own: &Table, observable: bool) -> HeldNow {
             .map(|(key, _)| key.code())
             .chain(buttons)
             .collect(),
-        unsure: unsure.iter().map(|(key, _)| key.code()).collect(),
+        unsure: unsure
+            .iter()
+            .map(|(key, _)| key.code())
+            .chain(unmapped)
+            .collect(),
     }
 }
 
