@@ -368,10 +368,98 @@ fn a_key_the_layouts_disagree_on_moves() {
 
 #[test]
 fn heard_input_is_stamped_with_how_long_ago_it_happened() {
-    use std::time::Duration;
     assert_eq!(super::age(100, 90), Duration::from_millis(10));
     // The tick count wraps after 49.7 days.
     assert_eq!(super::age(5, u32::MAX - 4), Duration::from_millis(10));
     // A tick that reads as later is no time ago.
     assert_eq!(super::age(90, 100), Duration::ZERO);
+}
+
+/// A key the recording heard at `tick`, sent nowhere; firing `action` when
+/// given.
+fn heard_key(code: u16, pressed: bool, fired: Option<Action>, tick: u32) -> Sent {
+    let nowhere: RecordSink = Arc::new(|_, _| {});
+    let input = KeyInput::new(code, pressed);
+    let input = match fired {
+        Some(action) => input.firing(action),
+        None => input,
+    };
+    Sent::Heard(nowhere, 1, Heard::Key(input), tick)
+}
+
+fn fired_event(action: Action) -> Sent {
+    let nowhere: Sink = Arc::new(|_| {});
+    Sent::Hotkey(nowhere, HotkeyEvent::Fired(action))
+}
+
+/// `sent` as what each is: a key `(code, pressed, fired)`, or the event.
+fn shown_sent(sent: &[Sent]) -> Vec<String> {
+    sent.iter()
+        .map(|one| match one {
+            Sent::Heard(_, _, Heard::Key(input), _) => {
+                format!("{} {} {}", input.code, input.pressed, input.fired.is_some())
+            }
+            Sent::Hotkey(_, event) => format!("{event:?}"),
+            Sent::Heard(..) => "other".to_owned(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_raw_firing_from_the_hotkeys_own_repeat_is_the_same_press_and_an_earlier_one_is_not() {
+    let stop = Action::ToggleRecording;
+    let f7 = 65;
+    let x = 45;
+    // The hotkey went down at 100; X at 200; its key repeated at 600 and
+    // fired from raw input, then came up.
+    let mut sent = vec![
+        heard_key(x, true, None, 200),
+        heard_key(f7, true, Some(stop), 600),
+        fired_event(stop),
+        heard_key(f7, false, None, 650),
+    ];
+    let mut times = vec![200, 600, 600, 650];
+    assert!(same_press(&mut sent, &mut times, 100, stop));
+    // The repeat's press is out; its event stands.
+    assert_eq!(
+        shown_sent(&sent),
+        ["45 true false", "Fired(ToggleRecording)", "65 false false"]
+    );
+    assert_eq!(times, [200, 600, 650]);
+    // A firing heard before the hotkey's own time is another press.
+    let mut sent = vec![heard_key(f7, true, Some(stop), 50), fired_event(stop)];
+    let mut times = vec![50, 50];
+    assert!(!same_press(&mut sent, &mut times, 100, stop));
+    assert_eq!(sent.len(), 2);
+    // Another action's firing is not this one's.
+    let mut sent = vec![fired_event(Action::ToggleClicking)];
+    let mut times = vec![600];
+    assert!(!same_press(&mut sent, &mut times, 100, stop));
+}
+
+#[test]
+fn the_recordings_press_goes_before_the_controllers_event() {
+    let stop = Action::ToggleRecording;
+    let mut sent = vec![
+        fired_event(stop),
+        heard_key(45, true, None, 0),
+        heard_key(65, true, Some(stop), 0),
+        heard_key(65, false, None, 0),
+    ];
+    press_before_its_event(&mut sent, stop);
+    assert_eq!(
+        shown_sent(&sent),
+        [
+            "45 true false",
+            "65 true true",
+            "Fired(ToggleRecording)",
+            "65 false false"
+        ]
+    );
+    // Already in order: left alone.
+    press_before_its_event(&mut sent, stop);
+    assert_eq!(
+        shown_sent(&sent)[1..3],
+        ["65 true true", "Fired(ToggleRecording)"]
+    );
 }

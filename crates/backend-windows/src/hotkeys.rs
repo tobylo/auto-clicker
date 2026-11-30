@@ -26,7 +26,7 @@ use std::io;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use auto_clicker_core::hotkeys::{
     Action, Binding, Bindings, HotkeyEvent, HotkeyStatus, Keyboard, Modifier, NotRegistered,
@@ -249,11 +249,14 @@ impl Sent {
 /// how long ago its input happened, which a busy thread makes more than
 /// nothing.
 fn deliver(sent: Vec<Sent>) {
-    let now = tick_now();
+    let (now, at) = (tick_now(), Instant::now());
     for sent in sent {
         match sent {
             Sent::Hotkey(send, event) => send(event),
-            Sent::Heard(sink, id, heard, tick) => sink(id, Recorded::Heard(heard, age(now, tick))),
+            Sent::Heard(sink, id, heard, tick) => {
+                let when = at.checked_sub(age(now, tick)).unwrap_or(at);
+                sink(id, Recorded::Heard(heard, when));
+            }
         }
     }
 }
@@ -568,7 +571,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     // SAFETY: plain call; the time of the message this thread took last,
     // the WM_HOTKEY, read before the drain takes others.
     let fired_at = unsafe { GetMessageTime() }.cast_unsigned();
-    let (mut sent, times): (Vec<Sent>, Vec<u32>) = drain_timed(hwnd)
+    let (mut sent, mut times): (Vec<Sent>, Vec<u32>) = drain_timed(hwnd)
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
         .unzip();
@@ -580,16 +583,25 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
             .find(|&&(registered, _)| usize::try_from(registered).ok() == Some(id));
         found.map(|&(_, action)| action)
     });
-    // Its key repeating, and let go, while the thread was busy: raw input
-    // fired it already, from the repeat, and it is the same press.
-    let heard_already = action.is_some_and(|action| sent.iter().any(|one| one.fires(action)));
     TICK.set(fired_at);
     let mut fired = match action {
-        Some(action) if !heard_already => with_active(hwnd, |active, keyboard| {
+        // Its key repeating while the thread was busy: raw input fired it
+        // already, from the repeat. That event stands; the recording's
+        // press goes where this one went down.
+        Some(action) if same_press(&mut sent, &mut times, fired_at, action) => {
+            with_active(hwnd, |active, _| {
+                let press = active.fired(vec![HotkeyEvent::Fired(action)], None);
+                press
+                    .into_iter()
+                    .filter(|said| matches!(said, Said::Heard(_)))
+                    .collect()
+            })
+        }
+        Some(action) => with_active(hwnd, |active, keyboard| {
             let events = active.registered.hotkey(action, keyboard);
             active.fired(events, None)
         }),
-        _ => Vec::new(),
+        None => Vec::new(),
     };
     let bindings = ACTIVE.with_borrow(|active| active.as_ref().map(|active| active.bindings));
     if let (Some(at), Some(bindings)) = (
@@ -599,6 +611,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
         let press = fired.remove(at);
         if let Some(action) = press.firing() {
             place(&mut sent, &times, fired_at, press, bindings.binding(action));
+            press_before_its_event(&mut sent, action);
         }
     }
     sent.extend(fired);
@@ -606,6 +619,42 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     // recording never heard it go down otherwise.
     sent.extend(owed_reread(hwnd));
     deliver(sent);
+}
+
+/// Whether raw input among `sent` (heard at `times`) fired `action` from
+/// the same press as the `WM_HOTKEY` of time `fired_at`: at that time or
+/// later, so from its key repeating. Its raw press for the recording is
+/// taken out; the hotkey's goes in by time instead.
+fn same_press(sent: &mut Vec<Sent>, times: &mut Vec<u32>, fired_at: u32, action: Action) -> bool {
+    let since = |time: u32| time.wrapping_sub(fired_at).cast_signed() >= 0;
+    let fired = sent
+        .iter()
+        .zip(times.iter())
+        .any(|(one, &time)| one.fires(action) && since(time));
+    if fired {
+        let raw: Vec<usize> = (0..sent.len())
+            .filter(|&at| sent[at].firing() == Some(action) && since(times[at]))
+            .collect();
+        for at in raw.into_iter().rev() {
+            sent.remove(at);
+            times.remove(at);
+        }
+    }
+    fired
+}
+
+/// Moves the controller's event of `action` firing after the recording's
+/// press of it, if it came first: the recorder has the press before the
+/// controller hears the hotkey.
+fn press_before_its_event(sent: &mut Vec<Sent>, action: Action) {
+    let press = sent.iter().position(|one| one.firing() == Some(action));
+    let event = sent.iter().position(|one| one.fires(action));
+    if let (Some(press), Some(event)) = (press, event)
+        && event < press
+    {
+        let moved = sent.remove(event);
+        sent.insert(press, moved);
+    }
 }
 
 /// Puts `press`, the press that fired `binding` at message time

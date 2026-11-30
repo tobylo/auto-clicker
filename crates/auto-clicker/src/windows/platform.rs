@@ -172,8 +172,7 @@ impl Platform for Windows {
 
 /// Where the message thread says what the hotkeys and a recording heard:
 /// both into `said`, a recording's events stamped on the event clock when
-/// their input happened (as the thread hears them, less how long ago the
-/// input was), never before the last.
+/// their input happened, never before the last.
 fn sinks(said: &mpsc::UnboundedSender<Said>, started: Instant) -> (Sink, RecordSink) {
     let hotkeys = said.clone();
     let sink: Sink = Arc::new(move |event| {
@@ -183,12 +182,12 @@ fn sinks(said: &mpsc::UnboundedSender<Said>, started: Instant) -> (Sink, RecordS
     let recording = said.clone();
     let last = Mutex::new(Duration::ZERO);
     let record: RecordSink = Arc::new(move |id, recorded| {
-        let age = match &recorded {
-            Recorded::Heard(_, age) => *age,
-            Recorded::Lost(_) => Duration::ZERO,
+        let when = match &recorded {
+            Recorded::Heard(_, when) => *when,
+            Recorded::Lost(_) => Instant::now(),
         };
         let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
-        *last = started.elapsed().saturating_sub(age).max(*last);
+        *last = when.saturating_duration_since(started).max(*last);
         let _ = recording.send(Said::Recorded {
             recording: id,
             at: *last,
