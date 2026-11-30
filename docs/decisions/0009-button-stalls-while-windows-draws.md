@@ -37,9 +37,10 @@
      - Two of them (11-plain and 17-plain) hold bursts.
      - Runs that passed had up to 6 slow presses.
 3. **A 10 ms run that holds a spell misses C02's bound.**
-   - The probe's presses were checked with C02's rule in windows of 1000 presses, half overlapping.
-   - Over the restarts without screenshots and the settled boots, every window with 6 or more slow presses missed (16 of 16), and none with fewer did (0 of 306).
-   - After restarts 1 and 3, 14 of 124 windows missed. On the settled boots 2 of 198 did, both from the one cluster at 30 minutes.
+   - Measured at the receiver: b1's six missed runs, in 0007's traced runs, were those with the most slow presses (4 to 44), as decision 2 says.
+   - Estimated from the probe: C02's rule was applied to the times its `SendInput` calls returned, in windows of 1000 presses, half overlapping. The receiver's arrivals were not used. 0007 measured the event reaching the window about 0.13 ms after the call returns at the median, and within 0.6 ms at every run's p99, so this is close but is not C02's own measurement.
+     - Over the restarts without screenshots and the settled boots, every window with 6 or more slow presses missed (16 of 16), and none with fewer did (0 of 306).
+     - After restarts 1 and 3, 14 of 124 windows missed. On the settled boots 2 of 198 did, both from the one cluster at 30 minutes.
    - The unchanged `clicks_at_10_12_and_15_ms_arrive_on_time` passed 9 of 9 on each boot, at about 11 minutes after restarts 2 and 3, but no spell was traced during it. By 0007's rule (decision 4) that says nothing about a spell.
 4. **The program cannot avoid the wait, and the output path does not change** (0008, decision 3): the wait is DWM's, inside the press's own call.
 5. **The guide's condition:**
@@ -52,7 +53,7 @@
 
 ### Slow presses per boot (the hunting probe; lid open, 300 Hz)
 
-| Boot | Presses | Slow | Of them 2.8 ms or more | Longest | Spells | C02 windows missed |
+| Boot | Presses | Slow | Of them 2.8 ms or more | Longest | Spells | C02 windows missed (from send returns) |
 | --- | --- | --- | --- | --- | --- | --- |
 | Up two days (27 Nov 08:36), two hunts | 48,000 | 14 | 9 | 4.7 ms | none | 0 of 92 |
 | Restart 1 (29 Nov 10:23), two hunts stopped at a burst, from 1.0 and 3.9 minutes after boot | 10,698 | 47 | 32 | 5.4 ms | bursts at 1.2 and 5.2 minutes after boot | 3 of 18 |
