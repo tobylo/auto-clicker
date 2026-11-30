@@ -25,13 +25,13 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Shell::{NIN_POPUPCLOSE, NIN_POPUPOPEN, NIN_SELECT, NINF_KEY};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetSystemMetrics, RegisterWindowMessageW, SM_CXSMICON, WM_ACTIVATE,
-    WM_ACTIVATEAPP, WM_APP, WM_CONTEXTMENU, WM_IME_NOTIFY, WM_IME_SETCONTEXT, WM_INITMENUPOPUP,
-    WM_KEYFIRST, WM_KEYLAST, WM_KILLFOCUS, WM_NCACTIVATE, WM_NULL, WM_SETFOCUS,
+    WM_ACTIVATEAPP, WM_APP, WM_CONTEXTMENU, WM_ENTERIDLE, WM_IME_NOTIFY, WM_IME_SETCONTEXT,
+    WM_INITMENUPOPUP, WM_KEYFIRST, WM_KEYLAST, WM_KILLFOCUS, WM_NCACTIVATE, WM_NULL, WM_SETFOCUS,
 };
 
 use crate::Remote;
 use crate::message::wide;
-use crate::message_thread::{WindowEvent, emit, take_tray_content};
+use crate::message_thread::{WindowEvent, catch_up, emit, take_tray_content};
 use shell::{Calls, Outbox, Shell, Shown};
 
 /// Posted by [`Remote::show_tray`](crate::Remote::show_tray): new content
@@ -145,6 +145,10 @@ pub(crate) fn answer(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -
             }
         }
         WM_TRAY_NEWS => news(),
+        // The menu's loop, which runs instead of the thread's while it is
+        // open, has emptied the queue: what the thread's loop takes after
+        // each message is taken here.
+        WM_ENTERIDLE => catch_up(),
         WM_TRAY_CALLBACK => callback(hwnd, wparam, lparam),
         WM_INITMENUPOPUP if menu::is_open() => CONTENT.with_borrow(|content| {
             menu::refill(wparam, content.as_ref().map_or(&[], |c| &c.menu));

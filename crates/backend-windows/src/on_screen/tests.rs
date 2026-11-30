@@ -139,6 +139,14 @@ fn shows(wanted: &Wanted, monitors: &[Monitor]) -> Vec<DisplayWindow> {
     })
 }
 
+/// Waits until the thread says `expected` windows and hook exist: it
+/// tells once the work in hand is done, after the windows show.
+fn exist(remote: &Remote, expected: (usize, bool)) {
+    until(&format!("{expected:?} existing"), || {
+        (remote.on_screen_exists() == expected).then_some(())
+    });
+}
+
 /// A pixel of `drawing` inside its opaque colour (not the mark's white),
 /// with the same colour two pixels around it, so an injected click that
 /// lands a pixel off (absolute moves are rounded) still lands on it; and
@@ -202,7 +210,7 @@ fn the_display_shows_on_every_monitor_over_a_window_that_keeps_its_input() {
     ] {
         remote.show_on_screen(Some(wanted.clone())).unwrap();
         let windows = shows(&wanted, &monitors);
-        assert_eq!(remote.on_screen_exists(), (monitors.len(), true));
+        exist(&remote, (monitors.len(), true));
         let style =
             WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         for window in &windows {
@@ -235,7 +243,7 @@ fn the_display_shows_on_every_monitor_over_a_window_that_keeps_its_input() {
     until("no display window", || {
         display_windows(Process::this()).is_empty().then_some(())
     });
-    assert_eq!(remote.on_screen_exists(), (0, false));
+    exist(&remote, (0, false));
     thread.quit_and_join(JOIN).unwrap();
 }
 
@@ -283,7 +291,7 @@ fn a_hide_whose_post_windows_refused_is_taken_after_the_next_message() {
     until("no display window", || {
         display_windows(Process::this()).is_empty().then_some(())
     });
-    assert_eq!(remote.on_screen_exists(), (0, false));
+    exist(&remote, (0, false));
     thread.quit_and_join(JOIN).unwrap();
 }
 

@@ -320,7 +320,7 @@ impl Remote {
     /// refused the post; nothing is kept then, and the next content posts
     /// again.
     pub fn show_tray(&self, content: TrayContent) -> io::Result<()> {
-        self.0.tray.give(content, "tray's content", || {
+        self.tray_slot().give(content, "tray's content", || {
             self.post(WM_TRAY_REFRESH, 0, 0)
         })
     }
@@ -349,6 +349,11 @@ impl Remote {
         &self.0.hotkeys
     }
 
+    /// The tray's content not yet taken by the thread.
+    pub(crate) fn tray_slot(&self) -> &Slot<TrayContent> {
+        &self.0.tray
+    }
+
     /// What the on-screen display shares ([`crate::on_screen`]).
     pub(crate) fn on_screen(&self) -> &on_screen::Shared {
         &self.0.on_screen
@@ -363,7 +368,7 @@ impl Remote {
     /// post on its way ([`catch_up`]); `None` once the window is gone.
     fn owed(&self) -> Option<(Window, Vec<u32>)> {
         let window = (*self.0.window.lock().unwrap_or_else(PoisonError::into_inner))?;
-        let tray = self.0.tray.waiting().then_some(WM_TRAY_REFRESH);
+        let tray = self.tray_slot().waiting().then_some(WM_TRAY_REFRESH);
         let messages = tray.into_iter().chain(on_screen::owed(self)).collect();
         Some((window, messages))
     }
@@ -636,11 +641,12 @@ fn pump() -> Option<String> {
 /// Hands the window what waits for it without a post on its way: content
 /// whose post Windows refused (the queue was full, so more messages
 /// follow, and this runs after each), and the display's screens, read
-/// again when it was busy. Here, between messages, nothing is in use; a
-/// modal loop (the tray's menu) holds them until it ends. Sent, so the
-/// window procedure's guard covers what it does.
+/// again when it was busy. Here, between messages, nothing is in use; the
+/// tray's menu, whose loop runs instead while it is open, has it done each
+/// time its loop goes idle (`WM_ENTERIDLE`). Sent, so the window
+/// procedure's guard covers what it does.
 #[allow(unsafe_code)]
-fn catch_up() {
+pub(crate) fn catch_up() {
     let mut owed = None;
     Remote::on_thread(|remote| owed = remote.owed());
     let Some((Window(hwnd), messages)) = owed else {

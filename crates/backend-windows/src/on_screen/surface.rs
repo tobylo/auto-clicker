@@ -149,6 +149,11 @@ impl Surfaces for Desktop {
                     WINEVENT_OUTOFCONTEXT,
                 )
             };
+            // A window activated between the last draw and the hook would
+            // otherwise cover the display until the next change.
+            for &window in self.windows.iter().filter(|window| !window.is_null()) {
+                raise(window);
+            }
             if self.hook.is_null() {
                 log::line(format_args!(
                     "auto-clicker: the on-screen display cannot hear the window in front change, \

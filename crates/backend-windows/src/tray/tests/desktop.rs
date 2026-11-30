@@ -290,6 +290,25 @@ fn a_lock_while_the_menu_is_open_reaches_the_handler_at_once() {
 
 #[test]
 #[ignore = "needs the taskbar and clicks: run in the WN01 VM through `vm run`"]
+fn what_a_refused_post_left_waiting_is_taken_while_the_menu_is_open() {
+    let (thread, _received, icon) = shown();
+    open_menu(icon, Button::Right);
+    let remote = thread.remote();
+    // As a full queue leaves them: content, and no post on its way.
+    remote.tray_slot().fill(content("Auto clicker: clicking"));
+    remote.on_screen().slot.fill(None);
+    remote.post(WM_NULL, 0, 0).unwrap();
+    wait_for("the slots taken", || {
+        let waiting = remote.tray_slot().waiting() || remote.on_screen().slot.waiting();
+        (!waiting).then_some(())
+    });
+    assert!(desktop::shown_menu().is_some(), "the menu closed");
+    desktop::press(VK_ESCAPE).unwrap();
+    thread.quit_and_join(ARRIVAL).unwrap();
+}
+
+#[test]
+#[ignore = "needs the taskbar and clicks: run in the WN01 VM through `vm run`"]
 fn a_quit_with_the_menu_open_closes_it_and_ends_the_thread_in_time() {
     let (thread, received, icon) = shown();
     open_menu(icon, Button::Left);
