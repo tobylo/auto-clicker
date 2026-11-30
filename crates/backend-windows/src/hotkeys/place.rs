@@ -8,10 +8,12 @@
 //! goes before the press, and what came in a later one after it. Within
 //! the hotkey's own tick (10 to 16 ms) the order is not known, and the
 //! press goes as late as it can have gone down: before its key came up, or
-//! before one of its modifiers came up after they last came down together,
-//! whichever is first. So nothing typed before the stop is lost; a key
+//! before one of its modifiers was let go on both sides after they last
+//! came down together, whichever is first. So nothing typed before the stop is lost; a key
 //! pressed in the same tick while the whole hotkey was held goes in before
 //! it.
+
+use std::ops::Range;
 
 use auto_clicker_core::hotkeys::Binding;
 
@@ -47,32 +49,33 @@ pub(super) fn spot(
 }
 
 /// The latest the press can have gone down among `keys`, at `from` or
-/// after.
+/// after: before its key came up, or before the event that left one of its
+/// modifiers with neither side down, whichever is first.
 fn latest(keys: &[Option<(u16, bool)>], from: usize, binding: Binding) -> Spot {
     let key = binding.key().code();
-    let modifiers: Vec<u16> = binding.modifiers().iter().flat_map(|m| m.codes()).collect();
-    let starts = chord_starts(keys, binding);
+    let spans = chord_spans(keys, binding);
     // Its key's first release with its modifiers down together before it.
     let release = (from..keys.len())
-        .find(|&at| keys[at] == Some((key, false)) && starts.iter().any(|&start| start <= at));
+        .find(|&at| keys[at] == Some((key, false)) && spans.iter().any(|span| span.start <= at));
     let end = release.unwrap_or(keys.len());
-    let Some(&start) = starts.iter().rev().find(|&&start| start <= end) else {
+    let Some(span) = spans.iter().rev().find(|span| span.start <= end) else {
         return Spot::Insert(keys.len());
     };
-    let start = start.max(from);
-    let lets_go = |at: usize| matches!(keys[at], Some((code, false)) if modifiers.contains(&code));
-    let at = (start..end).find(|&at| lets_go(at)).unwrap_or(end);
+    let start = span.start.max(from);
+    let at = end.min(span.end.max(start));
     match (start..at).find(|&repeat| keys[repeat] == Some((key, true))) {
         Some(repeat) => Spot::Replace(repeat),
         None => Spot::Insert(at),
     }
 }
 
-/// The places in `keys` (before the event at each) where every modifier
-/// of `binding` came to be down together. A modifier none of whose keys
-/// moves was down throughout, as it was when the hotkey fired; a key
-/// whose first move is a release was down at the start. One pass.
-fn chord_starts(keys: &[Option<(u16, bool)>], binding: Binding) -> Vec<usize> {
+/// The spans of `keys` during which every modifier of `binding` was down
+/// together: from the place it came to be so (before the event there) to
+/// the event that left a modifier with neither side down (or the end). A
+/// modifier none of whose keys moves was down throughout, as it was when
+/// the hotkey fired; a key whose first move is a release was down at the
+/// start. One pass.
+fn chord_spans(keys: &[Option<(u16, bool)>], binding: Binding) -> Vec<Range<usize>> {
     let first = first_moves(keys);
     let modifiers: Vec<[u16; 2]> = binding
         .modifiers()
@@ -95,20 +98,23 @@ fn chord_starts(keys: &[Option<(u16, bool)>], binding: Binding) -> Vec<usize> {
             .iter()
             .all(|codes| codes.iter().any(|code| down.contains(code)))
     };
-    let mut starts = Vec::new();
-    let mut was = false;
-    for at in 0..=keys.len() {
-        let now = all_down(&down);
-        if now && !was {
-            starts.push(at);
-        }
-        was = now;
-        let moved = keys.get(at).copied().flatten();
+    let mut spans = Vec::new();
+    let mut from = all_down(&down).then_some(0);
+    for (at, moved) in keys.iter().enumerate() {
         if let Some(moved) = moved.filter(|&(code, _)| is_modifier(code)) {
             after_move(&mut down, moved);
         }
+        match (from, all_down(&down)) {
+            (Some(start), false) => {
+                spans.push(start..at);
+                from = None;
+            }
+            (None, true) => from = Some(at.saturating_add(1)),
+            _ => {}
+        }
     }
-    starts
+    spans.extend(from.map(|start| start..keys.len()));
+    spans
 }
 
 /// Each key's first move in `keys`, in order.

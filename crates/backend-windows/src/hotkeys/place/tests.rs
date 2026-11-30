@@ -79,6 +79,17 @@ fn within_its_tick_the_press_goes_as_late_as_it_can_have_gone_down() {
     // An earlier tap of its key alone is no repeat and no release of it.
     let keys = [down(&[f22]), up(&[f22]), down(&CHORD)].concat();
     assert_eq!(same_tick(&keys, binding), Spot::Insert(5));
+    // One side of Ctrl let go while the other stays down: the chord holds,
+    // and X typed then stays before the press.
+    let x = code("x");
+    let keys = [
+        down(&[CTRL, RIGHT_CTRL, ALT, SHIFT]),
+        up(&[CTRL]),
+        down(&[x]),
+        up(&[x, f22]),
+    ]
+    .concat();
+    assert_eq!(same_tick(&keys, binding), Spot::Insert(7));
     // Its modifiers never all down together: last, as nothing tells.
     let keys = [down(&[CTRL]), up(&[CTRL]), down(&[ALT, SHIFT])].concat();
     assert_eq!(same_tick(&keys, binding), Spot::Insert(4));

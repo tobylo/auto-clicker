@@ -43,9 +43,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyExW, RegisterHotKey, UnregisterHotKey,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, EVENT_SYSTEM_DESKTOPSWITCH, GIDC_REMOVAL, GetMessageTime, MSG, PM_REMOVE,
-    PeekMessageW, PostQuitMessage, WINEVENT_OUTOFCONTEXT, WM_APP, WM_HOTKEY, WM_INPUT,
-    WM_INPUT_DEVICE_CHANGE, WM_QUIT,
+    DefWindowProcW, EVENT_SYSTEM_DESKTOPSWITCH, GIDC_REMOVAL, GetMessageTime, GetQueueStatus, MSG,
+    PM_REMOVE, PeekMessageW, PostQuitMessage, QS_RAWINPUT, WINEVENT_OUTOFCONTEXT, WM_APP,
+    WM_HOTKEY, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_QUIT,
 };
 
 use crate::message_thread::Remote;
@@ -596,19 +596,19 @@ fn reread(active: &Active) {
     }
 }
 
-/// The held read owed, if one is: after every `WM_INPUT` queued, so what
-/// the state shows follows what was heard before it.
+/// The held read owed, if one is, once no `WM_INPUT` is queued, so what
+/// the state shows follows what was heard before it; until then each
+/// `WM_INPUT` handled asks again. Nothing is taken from the queue here, so
+/// hotkeys and input keep the order the loop gives them.
 fn owed_reread(hwnd: HWND) -> Vec<Sent> {
-    if !REREAD.get() {
+    if !REREAD.get() || input_queued() {
         return Vec::new();
     }
-    let mut sent = drain_input(hwnd);
     REREAD.set(false);
-    sent.extend(with_active(hwnd, |active, _| match active.recording {
+    with_active(hwnd, |active, _| match active.recording {
         Some(_) => vec![Said::Heard(Recording::held(&active.own))],
         None => Vec::new(),
-    }));
-    sent
+    })
 }
 
 /// A key raw input reported, to the hotkeys and then the recording. The
@@ -642,21 +642,22 @@ fn key_input(active: &mut Active, key: &RawKey, keyboard: &mut RawKeyboard<'_>) 
     said
 }
 
+/// Whether raw input waits in this thread's queue. Takes nothing, and
+/// handles no sent message.
+#[allow(unsafe_code)]
+fn input_queued() -> bool {
+    // SAFETY: plain call. The high word holds what is in the queue now.
+    let status = unsafe { GetQueueStatus(QS_RAWINPUT) };
+    (status >> 16) & QS_RAWINPUT != 0
+}
+
 /// Handles every `WM_INPUT` waiting in the queue, in order. Each takes
 /// microseconds, so no keyboard outruns the loop; only a program flooding
 /// the input stream faster could, which holds up the whole desktop as
 /// well. A `WM_QUIT`, which `PeekMessage` takes whatever the filter, is
 /// posted again for the thread's loop, which ends on it. What they say
-/// is the caller's to send.
-fn drain_input(hwnd: HWND) -> Vec<Sent> {
-    drain_timed(hwnd)
-        .into_iter()
-        .flat_map(|(_, sent)| sent)
-        .collect()
-}
-
-/// [`drain_input`], with each message's time (`MSG::time`, the tick
-/// count when its input happened).
+/// is the caller's to send, with each message's time (`MSG::time`, the
+/// tick count when its input happened).
 #[allow(unsafe_code)]
 fn drain_timed(hwnd: HWND) -> Vec<(u32, Vec<Sent>)> {
     let mut sent = Vec::new();
