@@ -13,7 +13,7 @@
 //! heard for a recording that ended reaches the next.
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use auto_clicker_backend_windows::watchdog::Table;
@@ -171,8 +171,9 @@ impl Platform for Windows {
 }
 
 /// Where the message thread says what the hotkeys and a recording heard:
-/// both into `said`, a recording's events stamped on the event clock as the
-/// thread hears them.
+/// both into `said`, a recording's events stamped on the event clock when
+/// their input happened (as the thread hears them, less how long ago the
+/// input was), never before the last.
 fn sinks(said: &mpsc::UnboundedSender<Said>, started: Instant) -> (Sink, RecordSink) {
     let hotkeys = said.clone();
     let sink: Sink = Arc::new(move |event| {
@@ -180,10 +181,17 @@ fn sinks(said: &mpsc::UnboundedSender<Said>, started: Instant) -> (Sink, RecordS
         let _ = hotkeys.send(Said::Hotkey(event));
     });
     let recording = said.clone();
+    let last = Mutex::new(Duration::ZERO);
     let record: RecordSink = Arc::new(move |id, recorded| {
+        let age = match &recorded {
+            Recorded::Heard(_, age) => *age,
+            Recorded::Lost(_) => Duration::ZERO,
+        };
+        let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
+        *last = started.elapsed().saturating_sub(age).max(*last);
         let _ = recording.send(Said::Recorded {
             recording: id,
-            at: started.elapsed(),
+            at: *last,
             recorded,
         });
     });
@@ -216,7 +224,7 @@ fn pass(said: Said, feed: &RecordingFeed, send: &HotkeySender) {
         Said::Recorded {
             recording,
             at,
-            recorded: Recorded::Heard(heard),
+            recorded: Recorded::Heard(heard, _),
         } => feed.heard(
             SYSTEM,
             Stamp {

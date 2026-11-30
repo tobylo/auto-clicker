@@ -365,3 +365,13 @@ fn a_key_the_layouts_disagree_on_moves() {
     // The function keys are the same key on every layout.
     assert_eq!(not_yet(binding("Ctrl+Shift+F7")), None);
 }
+
+#[test]
+fn heard_input_is_stamped_with_how_long_ago_it_happened() {
+    use std::time::Duration;
+    assert_eq!(super::age(100, 90), Duration::from_millis(10));
+    // The tick count wraps after 49.7 days.
+    assert_eq!(super::age(5, u32::MAX - 4), Duration::from_millis(10));
+    // A tick that reads as later is no time ago.
+    assert_eq!(super::age(90, 100), Duration::ZERO);
+}

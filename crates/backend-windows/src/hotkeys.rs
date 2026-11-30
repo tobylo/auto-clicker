@@ -26,6 +26,7 @@ use std::io;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
+use std::time::Duration;
 
 use auto_clicker_core::hotkeys::{
     Action, Binding, Bindings, HotkeyEvent, HotkeyStatus, Keyboard, Modifier, NotRegistered,
@@ -37,6 +38,7 @@ use auto_clicker_core::recording::{Heard, KeyInput};
 use windows_sys::Win32::Foundation::{
     ERROR_HOTKEY_ALREADY_REGISTERED, HWND, LPARAM, LRESULT, WPARAM,
 };
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayoutList, HKL, MAPVK_VSC_TO_VK_EX, MOD_ALT, MOD_CONTROL,
@@ -211,23 +213,30 @@ enum Said {
 /// What the thread sends, with where it goes.
 enum Sent {
     Hotkey(Sink, HotkeyEvent),
-    Heard(RecordSink, u64, Heard),
+    /// Heard for the recording with this id, from input at this tick
+    /// count.
+    Heard(RecordSink, u64, Heard, u32),
 }
 
 impl Sent {
     /// The press that fired a hotkey, if this is one.
     fn firing(&self) -> Option<Action> {
         match self {
-            Sent::Heard(_, _, Heard::Key(input)) if input.pressed => input.fired,
+            Sent::Heard(_, _, Heard::Key(input), _) if input.pressed => input.fired,
             _ => None,
         }
+    }
+
+    /// Whether it is the hotkey event of `action` firing.
+    fn fires(&self, action: Action) -> bool {
+        matches!(self, Sent::Hotkey(_, HotkeyEvent::Fired(fired)) if *fired == action)
     }
 
     /// The key it presses (`true`) or releases (`false`), if it is a key
     /// heard that fired nothing.
     fn key(&self) -> Option<(u16, bool)> {
         match self {
-            Sent::Heard(_, _, Heard::Key(input)) if input.fired.is_none() => {
+            Sent::Heard(_, _, Heard::Key(input), _) if input.fired.is_none() => {
                 Some((input.code, input.pressed))
             }
             _ => None,
@@ -236,13 +245,31 @@ impl Sent {
 }
 
 /// Sends what the thread says, in order.
+/// Sends what the thread says, in order; what a recording heard goes with
+/// how long ago its input happened, which a busy thread makes more than
+/// nothing.
 fn deliver(sent: Vec<Sent>) {
+    let now = tick_now();
     for sent in sent {
         match sent {
             Sent::Hotkey(send, event) => send(event),
-            Sent::Heard(sink, id, heard) => sink(id, Recorded::Heard(heard)),
+            Sent::Heard(sink, id, heard, tick) => sink(id, Recorded::Heard(heard, age(now, tick))),
         }
     }
+}
+
+/// How long before `now` the tick count `tick` was, both in
+/// milliseconds; nothing for a tick that reads as later.
+fn age(now: u32, tick: u32) -> Duration {
+    let ago = now.wrapping_sub(tick).cast_signed();
+    Duration::from_millis(u64::try_from(ago).unwrap_or(0))
+}
+
+/// The tick count now: the clock `MSG::time` counts on.
+#[allow(unsafe_code)]
+fn tick_now() -> u32 {
+    // SAFETY: plain call.
+    unsafe { GetTickCount() }
 }
 
 impl Active {
@@ -274,6 +301,9 @@ thread_local! {
     static DESKTOP_HOOK: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     /// A held read is owed to the recording ([`owed_reread`]).
     static REREAD: Cell<bool> = const { Cell::new(false) };
+    /// The tick count of the input the thread handles now: what it hears
+    /// is stamped with it ([`with_active`]).
+    static TICK: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Hears the input desktop switch (to UAC's secure desktop and back, say),
@@ -361,14 +391,47 @@ fn catch_up(hwnd: HWND, remote: &Remote) -> Vec<Sent> {
     let (watching, recording) = wish
         .map(|wish| (wish.watching, wish.recording))
         .unwrap_or_default();
-    with_active(hwnd, |active, keyboard| {
+    let mut sent = recording
+        .as_ref()
+        .map(|&(id, _)| fence(hwnd, id))
+        .unwrap_or_default();
+    TICK.set(tick_now());
+    sent.extend(with_active(hwnd, |active, keyboard| {
         let mut said = record(hwnd, active, recording);
         if active.watching != watching {
             active.watching = watching.clone();
             said.extend(hotkeys(active.registered.watch(watching, keyboard)));
         }
         said
-    })
+    }));
+    sent
+}
+
+/// Before recording `id` starts reading: the one read for now, if another,
+/// stops, and what is queued is handled for no recording, since it came
+/// before the start.
+fn fence(hwnd: HWND, id: u64) -> Vec<Sent> {
+    let starts = ACTIVE.with_borrow_mut(|active| {
+        let Some(active) = active.as_mut() else {
+            return false;
+        };
+        if active
+            .recording
+            .as_ref()
+            .is_some_and(|recording| recording.id == id)
+        {
+            return false;
+        }
+        active.recording = None;
+        true
+    });
+    match starts {
+        true => drain_timed(hwnd)
+            .into_iter()
+            .flat_map(|(_, sent)| sent)
+            .collect(),
+        false => Vec::new(),
+    }
 }
 
 /// Reads for the recording the reader names, if it is not the one read
@@ -509,20 +572,25 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
         .unzip();
-    let mut fired = with_active(hwnd, |active, keyboard| {
-        let action = active
+    let action = ACTIVE.with_borrow(|active| {
+        let active = active.as_ref()?;
+        let found = active
             .ids
             .iter()
-            .find(|&&(registered, _)| usize::try_from(registered).ok() == Some(id))
-            .map(|&(_, action)| action);
-        match action {
-            Some(action) => {
-                let events = active.registered.hotkey(action, keyboard);
-                active.fired(events, None)
-            }
-            None => Vec::new(),
-        }
+            .find(|&&(registered, _)| usize::try_from(registered).ok() == Some(id));
+        found.map(|&(_, action)| action)
     });
+    // Its key repeating, and let go, while the thread was busy: raw input
+    // fired it already, from the repeat, and it is the same press.
+    let heard_already = action.is_some_and(|action| sent.iter().any(|one| one.fires(action)));
+    TICK.set(fired_at);
+    let mut fired = match action {
+        Some(action) if !heard_already => with_active(hwnd, |active, keyboard| {
+            let events = active.registered.hotkey(action, keyboard);
+            active.fired(events, None)
+        }),
+        _ => Vec::new(),
+    };
     let bindings = ACTIVE.with_borrow(|active| active.as_ref().map(|active| active.bindings));
     if let (Some(at), Some(bindings)) = (
         fired.iter().position(|one| one.firing().is_some()),
@@ -552,7 +620,10 @@ fn place(sent: &mut Vec<Sent>, times: &[u32], fired_at: u32, press: Sent, bindin
 }
 
 /// A `WM_INPUT`; the window procedure leaves it to `DefWindowProc` after.
+#[allow(unsafe_code)]
 fn input(hwnd: HWND, lparam: LPARAM) {
+    // SAFETY: plain call; the time of this WM_INPUT.
+    TICK.set(unsafe { GetMessageTime() }.cast_unsigned());
     let mut sent = heard(hwnd, lparam);
     sent.extend(owed_reread(hwnd));
     deliver(sent);
@@ -612,6 +683,7 @@ fn owed_reread(hwnd: HWND) -> Vec<Sent> {
         return Vec::new();
     }
     REREAD.set(false);
+    TICK.set(tick_now());
     with_active(hwnd, |active, _| match active.recording {
         Some(_) => vec![Said::Heard(Recording::held(&active.own))],
         None => Vec::new(),
@@ -683,6 +755,7 @@ fn drain_timed(hwnd: HWND) -> Vec<(u32, Vec<Sent>)> {
             unsafe { PostQuitMessage(code) };
             return sent;
         }
+        TICK.set(message.time);
         sent.push((message.time, heard(hwnd, message.lParam)));
         // SAFETY: the message as Windows queued it; its default handling
         // frees the raw input's data.
@@ -709,7 +782,7 @@ fn with_active(
                 Said::Hotkey(event) => Some(Sent::Hotkey(Arc::clone(&active.send), event)),
                 Said::Heard(heard) => {
                     let (id, sink) = recording.as_ref()?;
-                    Some(Sent::Heard(Arc::clone(sink), *id, heard))
+                    Some(Sent::Heard(Arc::clone(sink), *id, heard, TICK.get()))
                 }
             })
             .collect()

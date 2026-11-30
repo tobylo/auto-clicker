@@ -139,7 +139,7 @@ fn sinks() -> (Sink, RecordSink, mpsc::Receiver<Got>) {
     let recording = Mutex::new(said);
     let record: RecordSink = Arc::new(move |id, recorded| {
         let got = match recorded {
-            Recorded::Heard(heard) => Got::Heard(id, heard),
+            Recorded::Heard(heard, _) => Got::Heard(id, heard),
             Recorded::Lost(_) => Got::Lost(id),
         };
         let _ = recording.lock().unwrap().send(got);
@@ -162,9 +162,11 @@ fn arrived(got: &mpsc::Receiver<Got>, within: Duration) -> Vec<Got> {
 
 /// Waits for the first that `wanted` takes, and what came before it.
 fn until(got: &mpsc::Receiver<Got>, wanted: impl Fn(&Got) -> bool) -> Vec<Got> {
+    let deadline = Instant::now() + ARRIVAL;
     let mut before = Vec::new();
     loop {
-        let one = got.recv_timeout(ARRIVAL).unwrap_or_else(|_| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let one = got.recv_timeout(left).unwrap_or_else(|_| {
             let all: Vec<String> = before.iter().map(shown).collect();
             panic!("never came, after {all:#?}")
         });
@@ -365,6 +367,9 @@ fn a_recording_reads_the_keyboard_and_mouse_until_it_ends_whatever_the_hotkeys_r
         .unwrap();
     reads(1);
     reading.record(Some(2));
+    until(&reading.got, |got| {
+        matches!(got, Got::Heard(2, Heard::Held(_)))
+    });
     reads(2);
     reading.reading.watch(Watching::default()).unwrap();
     // Once the thread has read what came before, both are still read.
@@ -497,7 +502,14 @@ fn fired_as_its_press(all: &[Got]) {
     assert!(before.iter().all(|&(_, down)| down), "{shown_all:#?}");
     // The chord's releases, and the test's letting go of it again.
     assert!(after.iter().all(|&(_, down)| !down), "{shown_all:#?}");
-    assert!(after.len() >= 4, "{shown_all:#?}");
+    // The tap's own releases come first, before the test lets go again.
+    let mut tapped: Vec<u16> = after.iter().take(4).map(|&(code, _)| code).collect();
+    tapped.sort_unstable();
+    let mut chord: Vec<u16> = ["leftctrl", "leftalt", "leftshift", "f22"]
+        .map(key_code)
+        .to_vec();
+    chord.sort_unstable();
+    assert_eq!(tapped, chord, "{shown_all:#?}");
 }
 
 /// What arrives up to the hotkey's event, and for a while after.
@@ -545,8 +557,8 @@ fn what_the_user_holds_is_read_at_the_start_and_again_after_a_device_goes() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let f24 = key_code("f24");
     let _up = F24Up;
-    send(&[key_input(F24, PressState::Down, By::Another)]);
     let reading = Reading::start(false, None);
+    send(&[key_input(F24, PressState::Down, By::Another)]);
     reading.record(Some(4));
     let at_start = until(&reading.got, is_held);
     let held_at = |all: &[Got]| match all.last() {
@@ -600,8 +612,8 @@ fn last_held(all: &[Got], id: u64) -> HeldNow {
 fn a_keypad_key_held_with_numlock_on_is_read_as_held() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _up = KeyUp(NUMPAD7);
-    send(&[key_input(NUMPAD7, PressState::Down, By::Another)]);
     let reading = Reading::start(false, None);
+    send(&[key_input(NUMPAD7, PressState::Down, By::Another)]);
     reading.record(Some(3));
     let held = last_held(&until(&reading.got, is_held), 3);
     let (kp7, home) = (key_code("kp7"), key_code("home"));
@@ -619,8 +631,8 @@ fn a_key_that_shares_its_virtual_key_is_unsure_with_its_twin() {
         extended: false,
     };
     let _up = KeyUp(enter);
-    send(&[key_input(enter, PressState::Down, By::Another)]);
     let reading = Reading::start(false, None);
+    send(&[key_input(enter, PressState::Down, By::Another)]);
     reading.record(Some(3));
     let held = last_held(&until(&reading.got, is_held), 3);
     let mut unsure = held.unsure.clone();
@@ -635,10 +647,10 @@ fn a_key_that_shares_its_virtual_key_is_unsure_with_its_twin() {
 fn what_the_program_holds_is_never_read_as_the_users() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _up = F24Up;
-    send(&[key_input(F24, PressState::Down, By::Another)]);
     let f24 = Key::from_name("f24").unwrap();
     let front = Front::open(false).unwrap();
     bring_to_front(&front);
+    send(&[key_input(F24, PressState::Down, By::Another)]);
     let (thread, _) = started();
     let (sink, record, got) = sinks();
     let table = own();

@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use auto_clicker_core::input::{Button, Held, Key};
 use auto_clicker_core::message::Quoted;
@@ -39,7 +40,9 @@ pub type RecordSink = Arc<dyn Fn(u64, Recorded) + Send + Sync>;
 
 /// What the thread says of a recording.
 pub enum Recorded {
-    Heard(Heard),
+    /// Heard, from input this long ago: more than nothing when the thread
+    /// was busy.
+    Heard(Heard, Duration),
     /// Raw input could not be registered for it: it records nothing.
     Lost(Quoted),
 }
