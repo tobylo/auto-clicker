@@ -28,7 +28,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RI_MOUSE_WHEEL,
 };
 
-use super::virtual_key;
+use super::{layouts_give, moves, virtual_key};
+use crate::delivery::foreground_takes_input;
 use crate::output::keys::{self, Code};
 use crate::output::received_key;
 use crate::raw_input::{self, Holder, RawMouse};
@@ -168,12 +169,32 @@ fn buttons(flags: u32) -> impl Iterator<Item = Heard> {
 /// Insert and Delete and their keypad keys) is unsure while that virtual
 /// key is down, since the state cannot say which is: the recorder keeps
 /// what it heard of it. A keypad key held with NumLock on is down under its
-/// own virtual key ([`number_key`]), so it is sure.
+/// own virtual key ([`number_key`]), so it is sure. See [`held_in`] and
+/// [`sure_of`] for when the state cannot be read or trusted.
 fn held(own: &Table) -> HeldNow {
+    held_in(own, foreground_takes_input())
+}
+
+/// [`held`], `observable` saying whether the key state can be read: with
+/// an elevated window in front, or the input desktop elsewhere, it reads
+/// every key up whatever is held, so every key and button is unsure and
+/// stays as it was heard.
+fn held_in(own: &Table, observable: bool) -> HeldNow {
     let keys: Vec<_> = keys::sendable()
         .filter(|&key| read_back(key))
         .filter_map(|key| Some((key, virtual_key(key)?)))
         .collect();
+    if !observable {
+        let buttons = BUTTONS.iter().map(|&(_, _, button, _)| button.code());
+        return HeldNow {
+            down: Vec::new(),
+            unsure: keys
+                .iter()
+                .map(|(key, _)| key.code())
+                .chain(buttons)
+                .collect(),
+        };
+    }
     let mut sharing: BTreeMap<u16, usize> = BTreeMap::new();
     for &(_, vk) in &keys {
         let count = sharing.entry(vk).or_default();
@@ -183,10 +204,7 @@ fn held(own: &Table) -> HeldNow {
     // Each key held, and whether the state is sure it is that key.
     let (sure, unsure): (Vec<_>, Vec<_>) = keys
         .iter()
-        .filter_map(|&(key, vk)| match number_key(key).is_some_and(down) {
-            true => Some((key, true)),
-            false => down(vk).then(|| (key, alone(vk))),
-        })
+        .filter_map(|&(key, vk)| sure_of(key, vk, alone(vk)).map(|sure| (key, sure)))
         .filter(|&(key, _)| !owes(own, key))
         .partition(|&(_, sure)| sure);
     let buttons = BUTTONS
@@ -201,6 +219,21 @@ fn held(own: &Table) -> HeldNow {
             .collect(),
         unsure: unsure.iter().map(|(key, _)| key.code()).collect(),
     }
+}
+
+/// Whether `key` (of virtual key `vk`, `alone` when no other key has it)
+/// is held, and the state is sure of it (`Some(true)`), held or not and it
+/// cannot tell (`Some(false)`), or up (`None`). A key the installed layouts
+/// give different virtual keys is never sure: the state is read in the
+/// window in front's layout, which may not be this thread's.
+fn sure_of(key: Key, vk: u16, alone: bool) -> Option<bool> {
+    if moves(&layouts_give(key)) {
+        return Some(false);
+    }
+    if number_key(key).is_some_and(down) {
+        return Some(true);
+    }
+    down(vk).then_some(alone)
 }
 
 /// The virtual key a keypad key is down under while NumLock is on, by its

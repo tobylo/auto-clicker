@@ -111,6 +111,20 @@ fn a_key_output_sends_by_anothers_code_counts_as_held_by_the_program() {
 }
 
 #[test]
+fn with_the_key_state_out_of_reach_every_key_and_button_is_unsure() {
+    let held = held_in(&Table::private(), false);
+    assert!(held.down.is_empty());
+    for code in [
+        key_code("f24"),
+        key_code("a"),
+        Button::Left.code(),
+        Button::Extra.code(),
+    ] {
+        assert!(held.unsure.contains(&code), "{code}");
+    }
+}
+
+#[test]
 fn the_wheel_keeps_what_falls_short_of_a_notch_either_way() {
     let mut recording = recording();
     let turn =
