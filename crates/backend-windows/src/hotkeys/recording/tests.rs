@@ -405,6 +405,8 @@ fn a_recording_hears_the_users_input_and_never_the_programs() {
         .count();
     assert_eq!(wheel, 1, "{shown_all:#?}");
     assert!(all.iter().all(|got| matches!(got, Got::Heard(5, _))));
+    // The program's key releases had what is held read again.
+    assert!(all.iter().any(is_held), "{shown_all:#?}");
     // Once it ends, nothing is heard.
     reading.record(None);
     reads(0);
@@ -570,6 +572,31 @@ fn a_recording_that_ended_without_its_post_stops_reading_at_the_next_event() {
         "{:?}",
         after.iter().map(shown).collect::<Vec<_>>()
     );
+    // A start whose post has not arrived yet: an event the hotkeys read
+    // meanwhile starts nothing, so nothing queued before it reaches it.
+    reading
+        .reading
+        .watch(stops(&[Action::ToggleClicking]))
+        .unwrap();
+    reads(1);
+    let record = Arc::clone(&reading.record);
+    reading.thread.remote().wanted(|wanted| {
+        if let Some(wish) = wanted.reader.as_mut() {
+            wish.recording = Some((8, record));
+        }
+    });
+    send(&f24_tap(By::Another));
+    let after = arrived(&reading.got, Duration::from_millis(300));
+    assert!(
+        after.iter().all(|got| matches!(got, Got::Hotkey(_))),
+        "{:?}",
+        after.iter().map(shown).collect::<Vec<_>>()
+    );
+    reads(1);
+    // Its post starts it.
+    reading.record(Some(8));
+    until(&reading.got, is_held);
+    reads(2);
     reading.end();
 }
 

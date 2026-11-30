@@ -230,16 +230,26 @@ async fn a_recording_is_read_for_its_hotkey_and_one_that_cannot_be_read_stops_al
         // otherwise keep from it.
         let recording = stopping(&[Action::ToggleRecording]);
         assert_eq!(d.watched().await, [recording]);
-        let why = "raw input refused".to_owned().into();
-        d.hotkey(HotkeyEvent::RecordingLost(why)).await;
+        let lost = |recording| HotkeyEvent::RecordingLost {
+            recording,
+            why: "raw input refused".to_owned().into(),
+        };
+        // Lost for a recording that is not this one (the first start is
+        // count 1): nothing stops.
+        d.hotkey(lost(0)).await;
+        assert_eq!(d.activity(), Activity::Recording);
+        d.hotkey(lost(1)).await;
         assert_eq!(d.activity(), Activity::Idle);
         assert_eq!(
             d.notice(),
             "Recording stopped: the keyboard and mouse cannot be read: raw input refused. Nothing was recorded, so nothing was saved"
         );
         assert_eq!(d.watched().await, [Watching::default()]);
-        // The hotkeys still work.
+        // The hotkeys still work, and the loss of the last recording
+        // leaves the next alone.
         d.record_hotkey().await;
+        assert_eq!(d.activity(), Activity::Recording);
+        d.hotkey(lost(1)).await;
         assert_eq!(d.activity(), Activity::Recording);
     })
     .await;

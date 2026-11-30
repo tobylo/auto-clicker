@@ -118,9 +118,11 @@ pub enum HotkeyEvent {
     Triggers(Triggers),
     /// What a reader started to capture got: once, then nothing more.
     Captured(Captured),
-    /// The input the recording that runs reads can no longer be read, while
-    /// the hotkeys still work: the recording stops with this reason.
-    RecordingLost(Quoted),
+    /// The input the recording reads can no longer be read, while the
+    /// hotkeys still work: the recording stops with this reason, if it is
+    /// still the one with this count of starts and stops
+    /// ([`crate::recording::RecordingFeed::generation`]).
+    RecordingLost { recording: u64, why: Quoted },
     /// The desktop's shortcut settings were opened (`Ok`), or why not, for
     /// the command with this operation number.
     Configured {

@@ -54,19 +54,85 @@ pub(crate) enum Holder {
 }
 
 /// Who holds a share of raw input now.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct Shares {
     hotkeys: bool,
     recording: bool,
 }
 
+impl Shares {
+    /// The same, with `holder`'s share `held`.
+    fn with(self, holder: Holder, held: bool) -> Shares {
+        match holder {
+            Holder::Hotkeys => Shares {
+                hotkeys: held,
+                ..self
+            },
+            Holder::Recording => Shares {
+                recording: held,
+                ..self
+            },
+        }
+    }
+
+    /// What they read: the keyboard for either, the mouse for a recording.
+    fn devices(self) -> Devices {
+        Devices {
+            keyboard: self.hotkeys || self.recording,
+            mouse: self.recording,
+        }
+    }
+}
+
+/// Which devices are registered, or wanted so.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+struct Devices {
+    keyboard: bool,
+    mouse: bool,
+}
+
+impl Devices {
+    fn has(self, device: Device) -> bool {
+        match device {
+            Device::Keyboard => self.keyboard,
+            Device::Mouse => self.mouse,
+        }
+    }
+
+    fn set(&mut self, device: Device, on: bool) {
+        match device {
+            Device::Keyboard => self.keyboard = on,
+            Device::Mouse => self.mouse = on,
+        }
+    }
+}
+
+/// A device raw input reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Device {
+    Keyboard,
+    Mouse,
+}
+
+impl Device {
+    fn usage(self) -> (u16, u16) {
+        match self {
+            Device::Keyboard => KEYBOARD,
+            Device::Mouse => MOUSE,
+        }
+    }
+}
+
 thread_local! {
-    static SHARES: Cell<Shares> = const {
-        Cell::new(Shares {
-            hotkeys: false,
-            recording: false,
-        })
-    };
+    static SHARES: Cell<Shares> = Cell::default();
+    /// What Windows has registered, as far as its answers said: a removal
+    /// it refused stays here, and is tried again.
+    static REGISTERED: Cell<Devices> = Cell::default();
+    /// The window raw input goes to.
+    static WINDOW: Cell<HWND> = const { Cell::new(null_mut()) };
+    /// Whether the last removal tried failed, so a failure that lasts is
+    /// logged once.
+    static FAILING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `holder` reads raw input from now on, sent to `window`: what it needs
@@ -76,54 +142,80 @@ thread_local! {
 /// # Errors
 /// Windows refused a registration.
 pub(crate) fn claim(holder: Holder, window: HWND) -> io::Result<()> {
-    let shares = SHARES.get();
-    let keyboard_before = shares.hotkeys || shares.recording;
-    if !keyboard_before {
-        register(KEYBOARD, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, window)?;
+    WINDOW.set(window);
+    let before = SHARES.get();
+    let wanted = before.with(holder, true);
+    if let Err(err) = sync(wanted.devices()) {
+        // What it registered goes again.
+        let _ = sync(before.devices());
+        return Err(err);
     }
-    if holder == Holder::Recording && !shares.recording {
-        let mouse = register(MOUSE, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, window);
-        if let Err(err) = mouse {
-            if !keyboard_before {
-                remove(KEYBOARD);
-            }
-            return Err(err);
-        }
-    }
-    SHARES.set(match holder {
-        Holder::Hotkeys => Shares {
-            hotkeys: true,
-            ..shares
-        },
-        Holder::Recording => Shares {
-            recording: true,
-            ..shares
-        },
-    });
+    SHARES.set(wanted);
     Ok(())
 }
 
 /// `holder` reads no more raw input: what no one reads any more is removed.
+/// A removal Windows refuses is tried again at the next raw event
+/// ([`settle`]).
 pub(crate) fn release(holder: Holder) {
-    let shares = SHARES.get();
-    let left = match holder {
-        Holder::Hotkeys if shares.hotkeys => Shares {
-            hotkeys: false,
-            ..shares
-        },
-        Holder::Recording if shares.recording => {
-            remove(MOUSE);
-            Shares {
-                recording: false,
-                ..shares
-            }
-        }
-        _ => return,
-    };
-    if !left.hotkeys && !left.recording {
-        remove(KEYBOARD);
-    }
+    let left = SHARES.get().with(holder, false);
     SHARES.set(left);
+    let _ = sync(left.devices());
+}
+
+/// Tries again what Windows refused to remove: called at each raw event,
+/// which a registration nobody wants still brings.
+pub(crate) fn settle() {
+    let wanted = SHARES.get().devices();
+    if REGISTERED.get() != wanted {
+        let _ = sync(wanted);
+    }
+}
+
+/// Registers and removes what it takes for `wanted` to be what is
+/// registered, recording what Windows did.
+fn sync(wanted: Devices) -> io::Result<()> {
+    let window = WINDOW.get();
+    let (registered, result) = reconcile(REGISTERED.get(), wanted, |device, on| match on {
+        true => register(device.usage(), RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, window),
+        false => register(device.usage(), RIDEV_REMOVE, null_mut()),
+    });
+    REGISTERED.set(registered);
+    let removal_failed =
+        registered.keyboard && !wanted.keyboard || registered.mouse && !wanted.mouse;
+    if removal_failed && !FAILING.replace(true) {
+        log::line(format_args!(
+            "auto-clicker: a raw input registration could not be removed; it is tried again at each event"
+        ));
+    }
+    if !removal_failed {
+        FAILING.set(false);
+    }
+    result
+}
+
+/// What is registered after asking `change` to register (`true`) or
+/// remove (`false`) each device that `registered` has otherwise than
+/// `wanted`, and the first refusal. A device stays as it was where
+/// `change` failed.
+fn reconcile(
+    registered: Devices,
+    wanted: Devices,
+    mut change: impl FnMut(Device, bool) -> io::Result<()>,
+) -> (Devices, io::Result<()>) {
+    let mut now = registered;
+    let mut refused = None;
+    for device in [Device::Keyboard, Device::Mouse] {
+        let want = wanted.has(device);
+        if now.has(device) == want {
+            continue;
+        }
+        match change(device, want) {
+            Ok(()) => now.set(device, want),
+            Err(err) => refused = refused.or(Some(err)),
+        }
+    }
+    (now, refused.map_or(Ok(()), Err))
 }
 
 #[allow(unsafe_code)]
@@ -140,14 +232,6 @@ fn register(usage: (u16, u16), flags: u32, target: HWND) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
-}
-
-fn remove(usage: (u16, u16)) {
-    if let Err(err) = register(usage, RIDEV_REMOVE, null_mut()) {
-        log::line(format_args!(
-            "auto-clicker: a raw input registration could not be removed: {err}"
-        ));
-    }
 }
 
 /// One raw input event, read once.
@@ -178,13 +262,20 @@ pub(crate) struct RawMouse {
     pub(crate) marked: bool,
 }
 
-/// The event a `WM_INPUT` carries; `None` when it cannot be read, or for a
-/// key the program does not know, or a fake prefix.
+/// A `WM_INPUT` whose event Windows would not hand over: what it said is
+/// lost, so whatever was held may have changed unheard.
+pub(crate) struct Unread;
+
+/// The event a `WM_INPUT` carries; `None` for a key the program does not
+/// know, a fake prefix, or another kind of device.
+///
+/// # Errors
+/// The event could not be read.
 #[allow(unsafe_code)]
-pub(crate) fn read(lparam: LPARAM) -> Option<Raw> {
+pub(crate) fn read(lparam: LPARAM) -> Result<Option<Raw>, Unread> {
     let mut input = RAWINPUT::default();
-    let mut size = u32::try_from(size_of::<RAWINPUT>()).ok()?;
-    let header = u32::try_from(size_of::<RAWINPUTHEADER>()).ok()?;
+    let mut size = u32::try_from(size_of::<RAWINPUT>()).map_err(|_| Unread)?;
+    let header = u32::try_from(size_of::<RAWINPUTHEADER>()).map_err(|_| Unread)?;
     // SAFETY: `lparam` is the handle the message carries; `input` is
     // `size` writable bytes, room for any keyboard or mouse event.
     let read = unsafe {
@@ -197,15 +288,15 @@ pub(crate) fn read(lparam: LPARAM) -> Option<Raw> {
         )
     };
     if read == u32::MAX || read == 0 {
-        return None;
+        return Err(Unread);
     }
-    match input.header.dwType {
+    Ok(match input.header.dwType {
         // SAFETY: a keyboard event, so the union holds its keyboard part.
         RIM_TYPEKEYBOARD => key(unsafe { input.data.keyboard }).map(Raw::Key),
         // SAFETY: a mouse event, so the union holds its mouse part.
         RIM_TYPEMOUSE => Some(Raw::Mouse(mouse(unsafe { input.data.mouse }))),
         _ => None,
-    }
+    })
 }
 
 fn key(keyboard: windows_sys::Win32::UI::Input::RAWKEYBOARD) -> Option<RawKey> {

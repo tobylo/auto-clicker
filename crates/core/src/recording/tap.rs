@@ -98,6 +98,12 @@ impl RecordingSlot {
         taken
     }
 
+    /// The count of starts and stops so far, as the feeds see it
+    /// ([`RecordingFeed::generation`]).
+    pub fn generation(&self) -> u64 {
+        *self.changes.borrow()
+    }
+
     /// Whether the recording that runs is full.
     pub fn is_full(&self) -> bool {
         self.recorder
@@ -175,9 +181,10 @@ impl RecordingFeed {
             Heard::Motion { dx, dy } => self.motion_read(time, dx, dy),
             Heard::Wheel(notches) => self.with(|recorder| recorder.wheel(time, notches)),
             Heard::Held(held) => self.with(|recorder| {
-                // What the state cannot tell keeps what was heard of it.
+                // What the state cannot tell keeps what was heard of it,
+                // and the start hotkey's key stays left out.
                 let kept: Vec<u16> = (held.unsure.iter().copied())
-                    .filter(|&code| recorder.holds(device, code))
+                    .filter(|&code| recorder.knows_held(device, code))
                     .collect();
                 let holds = |code| held.down.contains(&code) || kept.contains(&code);
                 recorder.resync(device, holds, time);
@@ -417,6 +424,38 @@ mod tests {
             feed.heard(device, stamp, Heard::Key(KeyInput::release(code)));
         }
         let recording = slot.take().unwrap().finish(Ending::At(ms(3))).unwrap();
+        assert!(recording.is_none(), "kept some of the start hotkey");
+    }
+
+    #[test]
+    fn a_start_hotkey_key_the_state_cannot_tell_apart_stays_left_out() {
+        let ms = Duration::from_millis;
+        let device = DeviceId(0);
+        let bindings = Bindings::default();
+        let chord = bindings.toggle_recording;
+        let slot = RecordingSlot::new();
+        let feed = slot.feed();
+        slot.start(Recorder::new(
+            bindings,
+            Duration::ZERO,
+            created(),
+            Some(chord),
+        ));
+        let now = feed.generation();
+        let modifiers: Vec<u16> = chord.modifiers().iter().flat_map(|m| m.codes()).collect();
+        let key = chord.key().code();
+        // Its key shares a virtual key with another (as Enter does).
+        let unsure = || held_now(modifiers.clone(), vec![key]);
+        feed.heard(device, at(now, 1), Heard::Held(unsure()));
+        // A reset while it is still down keeps it out, and so does its
+        // repeat and release.
+        feed.heard(device, at(now, 2), Heard::Held(unsure()));
+        feed.heard(device, at(now, 3), Heard::Key(KeyInput::press(key)));
+        feed.heard(device, at(now, 4), Heard::Key(KeyInput::release(key)));
+        for &code in &modifiers {
+            feed.heard(device, at(now, 5), Heard::Key(KeyInput::release(code)));
+        }
+        let recording = slot.take().unwrap().finish(Ending::At(ms(6))).unwrap();
         assert!(recording.is_none(), "kept some of the start hotkey");
     }
 

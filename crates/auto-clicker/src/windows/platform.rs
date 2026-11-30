@@ -194,15 +194,17 @@ fn sinks(said: &mpsc::UnboundedSender<Said>, started: Instant) -> (Sink, RecordS
 /// starts and stops that names it. A start that cannot reach the thread
 /// stops the recording, which would record nothing.
 fn follow(hotkeys: &HotkeyReading, feed: &RecordingFeed, record: &RecordSink, send: &HotkeySender) {
-    let recording = feed
-        .recording()
-        .then(|| (feed.generation(), Arc::clone(record)));
+    let generation = feed.generation();
+    let recording = feed.recording().then(|| (generation, Arc::clone(record)));
     let starts = recording.is_some();
     if let Err(err) = hotkeys.record(recording)
         && starts
     {
         let why = format!("the message thread refused the recording: {err}");
-        send.send(HotkeyEvent::RecordingLost(why.into()));
+        send.send(HotkeyEvent::RecordingLost {
+            recording: generation,
+            why: why.into(),
+        });
     }
 }
 
@@ -223,14 +225,11 @@ fn pass(said: Said, feed: &RecordingFeed, send: &HotkeySender) {
             },
             heard,
         ),
+        // The controller checks it is still for the recording that runs.
         Said::Recorded {
             recording,
             recorded: Recorded::Lost(why),
             ..
-        } => {
-            if feed.recording() && feed.generation() == recording {
-                send.send(HotkeyEvent::RecordingLost(why));
-            }
-        }
+        } => send.send(HotkeyEvent::RecordingLost { recording, why }),
     }
 }

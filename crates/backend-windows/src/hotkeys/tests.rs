@@ -432,4 +432,30 @@ fn a_fired_press_goes_where_it_went_down_among_what_was_drained() {
     let mut sent = Vec::new();
     place(&mut sent, firing(), binding);
     assert_eq!(keys_of(&sent), [(f22, true, true)]);
+    // Its modifiers went down before the drain, and the user let go and
+    // pressed Ctrl again after: still before its own key's release.
+    let mut sent: Vec<Sent> = up(&[f22, SHIFT, ALT, CTRL]).chain(down(&[CTRL])).collect();
+    place(&mut sent, firing(), binding);
+    assert_eq!(keys_of(&sent)[0], (f22, true, true), "{:?}", keys_of(&sent));
+    // A later chord typed after it, all in one drain: the first span.
+    let mut sent: Vec<Sent> = down(&chord)
+        .chain(up(&[f22, SHIFT, ALT, CTRL]))
+        .chain(down(&chord))
+        .chain(up(&[SHIFT, ALT, CTRL]))
+        .collect();
+    place(&mut sent, firing(), binding);
+    let placed = keys_of(&sent);
+    assert_eq!(placed[3], (f22, true, true), "{placed:?}");
+    assert_eq!(placed.iter().filter(|key| key.2).count(), 1);
+    // The right-hand Ctrl stands for Ctrl.
+    const RIGHT_CTRL: u16 = 97;
+    let mut sent: Vec<Sent> = down(&[RIGHT_CTRL, ALT, SHIFT])
+        .chain(up(&[f22, RIGHT_CTRL]))
+        .collect();
+    place(&mut sent, firing(), binding);
+    assert_eq!(keys_of(&sent)[3], (f22, true, true));
+    // Its modifiers never all down together: last, as nothing tells.
+    let mut sent: Vec<Sent> = down(&[CTRL]).chain(up(&[CTRL])).collect();
+    place(&mut sent, firing(), binding);
+    assert_eq!(keys_of(&sent)[2], (f22, true, true));
 }

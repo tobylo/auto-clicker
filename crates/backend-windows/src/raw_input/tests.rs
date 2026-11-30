@@ -62,3 +62,67 @@ fn a_fake_prefix_is_no_key_and_the_marker_says_whose_a_key_is() {
     assert_eq!((own.code, own.down, own.marked), (f24, false, true));
     assert!(!other.marked);
 }
+
+fn devices(keyboard: bool, mouse: bool) -> Devices {
+    Devices { keyboard, mouse }
+}
+
+#[test]
+fn a_share_reads_its_devices_and_the_keyboard_stays_while_either_reads_it() {
+    let none = Shares::default();
+    assert_eq!(none.devices(), devices(false, false));
+    let hotkeys = none.with(Holder::Hotkeys, true);
+    assert_eq!(hotkeys.devices(), devices(true, false));
+    let both = hotkeys.with(Holder::Recording, true);
+    assert_eq!(both.devices(), devices(true, true));
+    assert_eq!(
+        both.with(Holder::Hotkeys, false).devices(),
+        devices(true, true)
+    );
+    assert_eq!(
+        both.with(Holder::Recording, false).devices(),
+        devices(true, false)
+    );
+}
+
+#[test]
+fn a_removal_windows_refused_stays_registered_and_is_asked_again() {
+    let refused = || io::Error::other("refused");
+    // Both go, the mouse's refused: it stays, and says so.
+    let mut asked = Vec::new();
+    let (now, result) = reconcile(devices(true, true), devices(false, false), |device, on| {
+        asked.push((device, on));
+        match device {
+            Device::Keyboard => Ok(()),
+            Device::Mouse => Err(refused()),
+        }
+    });
+    assert_eq!(asked, [(Device::Keyboard, false), (Device::Mouse, false)]);
+    assert_eq!(now, devices(false, true));
+    assert!(result.is_err());
+    // Asked again, only for what differs; done once Windows agrees.
+    let mut asked = Vec::new();
+    let (now, result) = reconcile(now, devices(false, false), |device, on| {
+        asked.push((device, on));
+        Ok(())
+    });
+    assert_eq!(asked, [(Device::Mouse, false)]);
+    assert_eq!(now, devices(false, false));
+    assert!(result.is_ok());
+    // A registration refused is not counted as made.
+    let (now, result) =
+        reconcile(
+            devices(false, false),
+            devices(true, true),
+            |device, _| match device {
+                Device::Keyboard => Ok(()),
+                Device::Mouse => Err(refused()),
+            },
+        );
+    assert_eq!(now, devices(true, false));
+    assert!(result.is_err());
+    // Nothing to change asks nothing.
+    let (now, result) = reconcile(now, now, |_, _| panic!("asked"));
+    assert_eq!(now, devices(true, false));
+    assert!(result.is_ok());
+}
