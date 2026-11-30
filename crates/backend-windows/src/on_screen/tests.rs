@@ -269,7 +269,8 @@ fn a_topmost_window_activated_later_is_covered_again_without_taking_its_focus() 
     );
     until("the display above the window activated later", || {
         let windows = display_windows(Process::this());
-        windows.iter().all(|w| w.above(&under)).then_some(())
+        let all = windows.len() == monitors.len();
+        (all && windows.iter().all(|w| w.above(&under))).then_some(())
     });
     assert!(under.in_front());
     thread.quit_and_join(JOIN).unwrap();

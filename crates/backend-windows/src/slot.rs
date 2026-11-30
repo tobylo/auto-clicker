@@ -2,22 +2,32 @@
 //! the on-screen display's): the latest only, with one post on its way at
 //! most to wake the thread.
 //!
-//! Content in the slot is always taken. Either a post is on its way, or
-//! Windows refused the post (the thread's queue is full) and the thread
-//! takes it after the message it is handling: a refused post leaves a queue
-//! to work through, and the message loop looks in the slots after each
-//! message ([`crate::message_thread`]). Only a window that is gone drops
-//! it.
+//! Content in the slot is always taken. Either its post is on its way, or
+//! Windows refused the post (the thread's queue is full) and the content is
+//! marked missed: a refused post leaves a queue to work through, and after
+//! each message the message loop takes what was missed
+//! ([`crate::message_thread`]), never content whose post is still on its
+//! way. Only a window that is gone drops it.
 
 use std::io;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// The latest content for the message thread, until it takes it.
-pub(crate) struct Slot<T>(Mutex<Option<T>>);
+pub(crate) struct Slot<T>(Mutex<Held<T>>);
+
+/// What the slot holds: the content, and whether no post is on its way
+/// for it.
+struct Held<T> {
+    content: Option<T>,
+    missed: bool,
+}
 
 impl<T> Default for Slot<T> {
     fn default() -> Slot<T> {
-        Slot(Mutex::new(None))
+        Slot(Mutex::new(Held {
+            content: None,
+            missed: false,
+        }))
     }
 }
 
@@ -35,16 +45,17 @@ impl<T> Slot<T> {
         what: &str,
         wake: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if slot.replace(content).is_some() {
+        let mut slot = self.held();
+        if slot.content.replace(content).is_some() {
             return Ok(());
         }
         match wake() {
             Err(err) if err.kind() == io::ErrorKind::NotConnected => {
-                *slot = None;
+                slot.content = None;
                 Err(err)
             }
             Err(err) => {
+                slot.missed = true;
                 auto_clicker_core::log::line(format_args!(
                     "auto-clicker: the message thread's queue refused the {what}; \
                      it takes it after the message in hand: {err}"
@@ -57,22 +68,39 @@ impl<T> Slot<T> {
 
     /// The content waiting, if any.
     pub(crate) fn take(&self) -> Option<T> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+        let mut slot = self.held();
+        slot.missed = false;
+        slot.content.take()
     }
 
-    /// Puts `content` in the slot without a post, as one Windows refused
-    /// leaves it.
+    /// Whether what waits has no post on its way: the message loop takes
+    /// it.
+    pub(crate) fn missed(&self) -> bool {
+        self.held().missed
+    }
+
+    /// The thread could not take what waits when its post came: the
+    /// message loop takes it.
+    pub(crate) fn miss(&self) {
+        self.held().missed = true;
+    }
+
+    /// Puts `content` in the slot as a refused post leaves it.
     #[cfg(test)]
     pub(crate) fn fill(&self, content: T) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(content);
+        let mut slot = self.held();
+        slot.content = Some(content);
+        slot.missed = true;
     }
 
     /// Whether content waits.
+    #[cfg(test)]
     pub(crate) fn waiting(&self) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
+        self.held().content.is_some()
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held<T>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -90,7 +118,7 @@ mod tests {
     fn a_refused_post_keeps_the_content_for_the_thread() {
         let slot = Slot::default();
         slot.give(1, "test", refused(io::ErrorKind::Other)).unwrap();
-        assert!(slot.waiting());
+        assert!(slot.waiting() && slot.missed());
         // Still waiting: the next replaces it and posts nothing.
         let posted = Cell::new(false);
         slot.give(2, "test", || {
@@ -99,8 +127,9 @@ mod tests {
         })
         .unwrap();
         assert!(!posted.get());
+        assert!(slot.missed());
         assert_eq!(slot.take(), Some(2));
-        assert!(!slot.waiting());
+        assert!(!slot.waiting() && !slot.missed());
     }
 
     #[test]
@@ -124,6 +153,8 @@ mod tests {
         slot.give(None, "test", post).unwrap();
         slot.give(Some(3), "test", post).unwrap();
         assert_eq!(posts.get(), 1);
+        // Its post is on its way: the message loop leaves it to the post.
+        assert!(!slot.missed());
         // Nothing is content too.
         slot.give(None, "test", post).unwrap();
         assert_eq!(slot.take(), Some(None));

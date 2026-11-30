@@ -165,16 +165,15 @@ impl Under {
     /// The clicks and key-ups it got since the process started, and where
     /// in it the last click was.
     pub fn got() -> (u32, u32, Option<Point>) {
+        // The counts first: a click's place is stored before its count, so
+        // the place read after is at least as new as the count.
+        let (clicks, keys) = (CLICKS.load(Ordering::Acquire), KEYS.load(Ordering::Acquire));
         let last = LAST_CLICK.load(Ordering::Acquire);
         let at = (last >= 0).then_some(Point {
             x: (last >> 32) as i32,
             y: last as i32,
         });
-        (
-            CLICKS.load(Ordering::Acquire),
-            KEYS.load(Ordering::Acquire),
-            at,
-        )
+        (clicks, keys, at)
     }
 
     /// Whether it is in front.

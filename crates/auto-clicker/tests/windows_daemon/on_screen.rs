@@ -18,12 +18,18 @@ fn badge(area: desktop::Area) -> bool {
     side == area.bottom - area.top && (40..=256).contains(&side) && area.left == area.top
 }
 
-/// The area of the daemon's one display window, if it shows one.
+/// The area of the daemon's display window on the primary screen, if it
+/// shows one there; other monitors have windows of their own.
 fn shown(pid: desktop::Process) -> Option<desktop::Area> {
-    match desktop::display_windows(pid).as_slice() {
-        [window] => window.area(),
-        _ => None,
-    }
+    let (width, height) = desktop::screen_size();
+    let on_primary = |area: &desktop::Area| {
+        area.left >= 0 && area.top >= 0 && area.right <= width && area.bottom <= height
+    };
+    let windows = desktop::display_windows(pid);
+    windows
+        .iter()
+        .filter_map(|window| window.area())
+        .find(on_primary)
 }
 
 #[test]

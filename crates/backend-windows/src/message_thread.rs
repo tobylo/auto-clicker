@@ -313,12 +313,13 @@ impl Remote {
 
     /// Shows `content` in the tray: the thread takes the latest content
     /// when it gets to it, so content given meanwhile replaces this, and
-    /// one post is on its way at most.
+    /// one post is on its way at most. Content whose post Windows refused
+    /// (a full queue) is kept, and the thread takes it after the message in
+    /// hand ([`crate::slot`]).
     ///
     /// # Errors
-    /// The window is gone ([`io::ErrorKind::NotConnected`]), or Windows
-    /// refused the post; nothing is kept then, and the next content posts
-    /// again.
+    /// The window is gone ([`io::ErrorKind::NotConnected`]); nothing is
+    /// kept then, and the next content is told so too.
     pub fn show_tray(&self, content: TrayContent) -> io::Result<()> {
         self.tray_slot().give(content, "tray's content", || {
             self.post(WM_TRAY_REFRESH, 0, 0)
@@ -368,7 +369,7 @@ impl Remote {
     /// post on its way ([`catch_up`]); `None` once the window is gone.
     fn owed(&self) -> Option<(Window, Vec<u32>)> {
         let window = (*self.0.window.lock().unwrap_or_else(PoisonError::into_inner))?;
-        let tray = self.tray_slot().waiting().then_some(WM_TRAY_REFRESH);
+        let tray = self.tray_slot().missed().then_some(WM_TRAY_REFRESH);
         let messages = tray.into_iter().chain(on_screen::owed(self)).collect();
         Some((window, messages))
     }

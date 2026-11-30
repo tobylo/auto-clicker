@@ -77,7 +77,9 @@ pub(crate) struct Shared {
 impl Remote {
     /// Shows `wanted` on every monitor, or nothing: the thread takes the
     /// latest when it gets to it, so what is given meanwhile replaces
-    /// this, and it posts only when nothing waited.
+    /// this, and one post is on its way at most. What Windows refused to
+    /// post for is kept, and the thread takes it after the message in
+    /// hand.
     ///
     /// # Errors
     /// The window is gone ([`io::ErrorKind::NotConnected`]); nothing is
@@ -137,7 +139,9 @@ pub(crate) fn answer(hwnd: HWND, message: u32) -> Option<LRESULT> {
                 }
             });
             if !ran {
-                // What waits stays in the slot.
+                // What waits stays in the slot, for the message loop or
+                // this post, whichever comes first.
+                Remote::on_thread(|remote| remote.on_screen().slot.miss());
                 post(hwnd, WM_ON_SCREEN);
             }
             Some(0)
@@ -174,7 +178,7 @@ pub(crate) fn end(hwnd: HWND) {
 /// ([`crate::message_thread`]): content left waiting by a post Windows
 /// refused, and the monitors' reading.
 pub(crate) fn owed(remote: &Remote) -> impl Iterator<Item = u32> {
-    let content = remote.on_screen().slot.waiting().then_some(WM_ON_SCREEN);
+    let content = remote.on_screen().slot.missed().then_some(WM_ON_SCREEN);
     let screens = SCREENS_OWED.get().then_some(WM_ON_SCREEN_SCREENS);
     content.into_iter().chain(screens)
 }
