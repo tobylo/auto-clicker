@@ -586,47 +586,61 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     TICK.set(fired_at);
     let mut latest = sent.len();
     let mut fired = match action {
-        // Its key repeating while the thread was busy: raw input fired it
-        // already, from the repeat. That event stands; the recording's
-        // press goes where this one went down.
-        Some(action) if let Some(bound) = same_press(&mut sent, &mut times, fired_at, action) => {
-            latest = bound;
-            with_active(hwnd, |active, _| {
-                let press = active.fired(vec![HotkeyEvent::Fired(action)], None);
-                press
-                    .into_iter()
-                    .filter(|said| matches!(said, Said::Heard(_)))
-                    .collect()
-            })
-        }
-        Some(action) => with_active(hwnd, |active, keyboard| {
-            let events = active.registered.hotkey(action, keyboard);
-            active.fired(events, None)
-        }),
+        Some(action) => match same_press(&mut sent, &mut times, fired_at, action) {
+            Some(bound) => {
+                latest = bound;
+                with_active(hwnd, |active, _| press_alone(active, action))
+            }
+            None => with_active(hwnd, |active, keyboard| {
+                let events = active.registered.hotkey(action, keyboard);
+                active.fired(events, None)
+            }),
+        },
         None => Vec::new(),
     };
-    let bindings = ACTIVE.with_borrow(|active| active.as_ref().map(|active| active.bindings));
-    if let (Some(at), Some(bindings)) = (
-        fired.iter().position(|one| one.firing().is_some()),
-        bindings,
-    ) {
+    if let Some(at) = fired.iter().position(|one| one.firing().is_some()) {
         let press = fired.remove(at);
-        if let Some(action) = press.firing() {
-            place(
-                &mut sent,
-                &times,
-                (fired_at, latest),
-                press,
-                bindings.binding(action),
-            );
-            press_before_its_event(&mut sent, action);
-        }
+        let firing = Firing {
+            press,
+            at: fired_at,
+            latest,
+        };
+        place_firing(&mut sent, &times, firing);
     }
     sent.extend(fired);
     // After the press that fired: the hotkey's key is down, and the
     // recording never heard it go down otherwise.
     sent.extend(owed_reread(hwnd));
     deliver(sent);
+}
+
+/// The recording's press of `action` alone: its key repeating while the
+/// thread was busy, raw input fired it already from the repeat, and that
+/// event stands; the press goes where the hotkey went down.
+fn press_alone(active: &Active, action: Action) -> Vec<Said> {
+    let press = active.fired(vec![HotkeyEvent::Fired(action)], None);
+    press
+        .into_iter()
+        .filter(|said| matches!(said, Said::Heard(_)))
+        .collect()
+}
+
+/// The press that fired a hotkey, for the recording: at message time `at`,
+/// and no later than index `latest`.
+struct Firing {
+    press: Sent,
+    at: u32,
+    latest: usize,
+}
+
+/// Puts `firing` among `sent` ([`place`]), before the controller's event.
+fn place_firing(sent: &mut Vec<Sent>, times: &[u32], firing: Firing) {
+    let bindings = ACTIVE.with_borrow(|active| active.as_ref().map(|active| active.bindings));
+    let (Some(bindings), Some(action)) = (bindings, firing.press.firing()) else {
+        return;
+    };
+    place(sent, times, firing, bindings.binding(action));
+    press_before_its_event(sent, action);
 }
 
 /// Whether raw input among `sent` (heard at `times`) fired `action` from
@@ -672,18 +686,13 @@ fn press_before_its_event(sent: &mut Vec<Sent>, action: Action) {
     }
 }
 
-/// Puts `press`, the press that fired `binding` at message time
-/// `fired_at`, where it went down among `sent`, heard at `times`
-/// ([`place::spot`]), and before index `latest` whatever that says.
-fn place(
-    sent: &mut Vec<Sent>,
-    times: &[u32],
-    (fired_at, latest): (u32, usize),
-    press: Sent,
-    binding: Binding,
-) {
+/// Puts `firing`, the press that fired `binding`, where it went down
+/// among `sent`, heard at `times` ([`place::spot`]), and before its
+/// `latest` index whatever that says.
+fn place(sent: &mut Vec<Sent>, times: &[u32], firing: Firing, binding: Binding) {
+    let Firing { press, at, latest } = firing;
     let keys: Vec<Option<(u16, bool)>> = sent.iter().map(Sent::key).collect();
-    match place::spot(&keys, times, fired_at, binding) {
+    match place::spot(&keys, times, at, binding) {
         Spot::Replace(at) if at < latest => sent[at] = press,
         Spot::Replace(_) => sent.insert(latest, press),
         Spot::Insert(at) => sent.insert(at.min(latest), press),

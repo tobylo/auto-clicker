@@ -478,13 +478,18 @@ fn a_hotkeys_press_never_goes_after_where_its_repeat_fired() {
         heard_key(x, false, None, 100),
         heard_key(f7, false, None, 100),
     ];
-    place(&mut sent, &[100; 3], (100, 0), press(), binding);
+    let firing = |latest| Firing {
+        press: press(),
+        at: 100,
+        latest,
+    };
+    place(&mut sent, &[100; 3], firing(0), binding);
     assert_eq!(shown_sent(&sent)[0], format!("{f7} true true"));
     // With no bound, the tick's rule stands.
     let mut sent = vec![
         heard_key(x, true, None, 100),
         heard_key(f7, false, None, 100),
     ];
-    place(&mut sent, &[100; 2], (100, 2), press(), binding);
+    place(&mut sent, &[100; 2], firing(2), binding);
     assert_eq!(shown_sent(&sent)[1], format!("{f7} true true"));
 }
