@@ -382,6 +382,50 @@ fn heard_input_is_stamped_with_how_long_ago_it_happened() {
     assert_eq!(super::age(90, 100), Duration::ZERO);
 }
 
+#[test]
+fn a_position_goes_at_the_very_instant_of_the_event_before_it() {
+    let now = Instant::now();
+    let ago = |millis| now.checked_sub(Duration::from_millis(millis)).unwrap();
+    let clock = (1_000, now);
+    // A tick goes by how long ago it was.
+    assert_eq!(stamp(At::Tick(990), 1, clock, None), ago(10));
+    // After the event of tick 960, heard last by the same recording at an
+    // instant a tick's clock cannot give again: at that instant.
+    let heard = Some((1, 960, ago(37)));
+    assert_eq!(stamp(At::After(960), 1, clock, heard), ago(37));
+    // After an event heard as nothing (an absolute move), or another
+    // recording's, or none: by its tick.
+    assert_eq!(stamp(At::After(980), 1, clock, heard), ago(20));
+    assert_eq!(stamp(At::After(960), 2, clock, heard), ago(40));
+    assert_eq!(stamp(At::After(960), 1, clock, None), ago(40));
+}
+
+/// Motion the recording heard, sent nowhere.
+fn heard_motion() -> Sent {
+    let nowhere: RecordSink = Arc::new(|_, _| {});
+    Sent::Heard(nowhere, 1, Heard::Motion { dx: 1, dy: 0 }, At::Tick(0))
+}
+
+#[test]
+fn the_stop_reads_once_more_right_before_its_press() {
+    let stop = Action::ToggleRecording;
+    let press = || heard_key(64, true, Some(stop), 0);
+    let key = || heard_key(30, false, None, 0);
+    // After the moves and keys before it, right before its press.
+    let sent = [heard_motion(), key(), press(), fired_event(stop)];
+    assert_eq!(before_the_stop(&sent), Some(2));
+    // Wherever the press was placed among what was drained with it.
+    let sent = [press(), heard_motion(), key(), fired_event(stop)];
+    assert_eq!(before_the_stop(&sent), Some(0));
+    // Another hotkey's press, or none: no stop.
+    let other = [
+        heard_motion(),
+        heard_key(64, true, Some(Action::TogglePlayback), 0),
+    ];
+    assert_eq!(before_the_stop(&other), None);
+    assert_eq!(before_the_stop(&[heard_motion()]), None);
+}
+
 /// A key the recording heard at `tick`, sent nowhere; firing `action` when
 /// given.
 fn heard_key(code: u16, pressed: bool, fired: Option<Action>, tick: u32) -> Sent {
@@ -391,7 +435,7 @@ fn heard_key(code: u16, pressed: bool, fired: Option<Action>, tick: u32) -> Sent
         Some(action) => input.firing(action),
         None => input,
     };
-    Sent::Heard(nowhere, 1, Heard::Key(input), tick)
+    Sent::Heard(nowhere, 1, Heard::Key(input), At::Tick(tick))
 }
 
 fn fired_event(action: Action) -> Sent {

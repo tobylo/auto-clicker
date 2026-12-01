@@ -22,6 +22,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GIDC_REMOVAL, WM_INPUT, WM_INPUT_DEVICE_CHANGE};
 
+use auto_clicker_core::recording::{Output, Rect};
+
 use super::*;
 use crate::desktop::{self, Front};
 use crate::hotkeys::tests::{TURN, own, rare, reads};
@@ -38,6 +40,8 @@ fn recording() -> Recording {
         id: 1,
         sink,
         rest: 0,
+        placed: None,
+        last_event: None,
     }
 }
 
@@ -79,6 +83,76 @@ fn a_mouse_event_is_heard_motion_first_then_its_buttons_then_whole_notches() {
     assert!(back == [press(Button::Extra), release(Button::Extra)]);
     // An absolute move, or none: no motion.
     assert!(recording.mouse(&mouse(0, 0, Some((0, 0)))).is_empty());
+}
+
+/// A position read at (`x`, `y`) on `screens`.
+fn read_at(x: u32, y: u32, screens: &Arc<Layout>) -> Option<Placed> {
+    Some(Placed {
+        point: Point { x, y },
+        on: Arc::clone(screens),
+    })
+}
+
+/// Where a position heard says the pointer was.
+fn at(heard: Option<Heard>) -> Option<(u32, u32)> {
+    match heard? {
+        Heard::Position { point, by, .. } => {
+            assert_eq!(by, PointerSource::Windows);
+            Some((point.x, point.y))
+        }
+        _ => panic!("not a position"),
+    }
+}
+
+#[test]
+fn a_position_is_sent_when_it_changed_and_after_the_pointer_was_hidden() {
+    let one = || {
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        Arc::new(Layout::new(vec![Output::new(rect, 1000).unwrap()]).unwrap())
+    };
+    let (screens, other) = (one(), one());
+    let mut recording = recording();
+    assert_eq!(
+        at(recording.place(read_at(5, 6, &screens), false)),
+        Some((5, 6))
+    );
+    // Where the last one was: not again, unless it must be.
+    assert_eq!(at(recording.place(read_at(5, 6, &screens), false)), None);
+    assert_eq!(
+        at(recording.place(read_at(5, 6, &screens), true)),
+        Some((5, 6))
+    );
+    assert_eq!(
+        at(recording.place(read_at(7, 6, &screens), false)),
+        Some((7, 6))
+    );
+    // The same point on screens read again goes with them.
+    assert_eq!(
+        at(recording.place(read_at(7, 6, &other), false)),
+        Some((7, 6))
+    );
+    // Hidden: none, and the next shown goes even where the last one was.
+    assert_eq!(at(recording.place(None, false)), None);
+    assert_eq!(
+        at(recording.place(read_at(7, 6, &other), false)),
+        Some((7, 6))
+    );
+}
+
+#[test]
+fn a_position_goes_at_the_time_of_the_event_before_its_own() {
+    let mut recording = recording();
+    // The first: at its own event's time.
+    assert_eq!(recording.event_before(500), 500);
+    recording.followed_by(500);
+    assert_eq!(recording.event_before(530), 500);
+    recording.followed_by(530);
+    assert_eq!(recording.event_before(900), 530);
 }
 
 #[test]
@@ -178,6 +252,9 @@ fn shown(got: &Got) -> String {
         Got::Heard(id, Heard::Key(input)) => format!("{id}: {input:?}"),
         Got::Heard(id, Heard::Motion { dx, dy }) => format!("{id}: motion {dx} {dy}"),
         Got::Heard(id, Heard::Wheel(notches)) => format!("{id}: wheel {notches}"),
+        Got::Heard(id, Heard::Position { point, .. }) => {
+            format!("{id}: at {} {}", point.x, point.y)
+        }
         Got::Heard(id, Heard::Held(held)) => {
             format!("{id}: held {:?}, unsure {:?}", held.down, held.unsure)
         }

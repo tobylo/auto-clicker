@@ -12,10 +12,14 @@
 //!
 //! The message thread reads the screens when it starts and again on
 //! `WM_DISPLAYCHANGE` and `WM_DPICHANGED`, and keeps the last reading for
-//! the runtime, which reads it without waiting.
+//! the runtime, which reads it without waiting, and for the positions a
+//! recording takes on the thread ([`crate::pointer`]), which go with the
+//! reading they were placed on: so a recording hears of new screens in
+//! order with its input (WN09c).
 
+use std::cell::RefCell;
 use std::ptr::{null, null_mut};
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use auto_clicker_core::message::NoScreens;
 use auto_clicker_core::on_screen::placed::{BASE_DPI, Monitor};
@@ -29,6 +33,34 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_DPICHANGE
 use windows_sys::core::BOOL;
 
 use crate::message_thread::{Remote, WindowEvent, emit};
+
+/// The screens as positions are placed on them: the layout, and the
+/// virtual desktop's top-left corner it is counted from.
+#[derive(Clone, Debug)]
+pub(crate) struct Screens {
+    pub(crate) layout: Arc<Layout>,
+    /// Where the layout's (0, 0) is, in Windows' screen coordinates.
+    pub(crate) corner: (i32, i32),
+}
+
+thread_local! {
+    /// The message thread's last reading, when it was whole.
+    static PLACING: RefCell<Option<Screens>> = const { RefCell::new(None) };
+}
+
+/// The screens as the message thread last read them; `None` before the
+/// first reading, or when the last was not whole.
+pub(crate) fn placing() -> Option<Screens> {
+    PLACING.with_borrow(Clone::clone)
+}
+
+/// Reads the screens on the message thread and keeps the reading, for
+/// the runtime and for positions; whether it differs from the last kept.
+pub(crate) fn keep(remote: &Remote) -> bool {
+    let read = read();
+    PLACING.set(read.as_ref().ok().cloned());
+    remote.keep_screens(read.map(|screens| Layout::clone(&screens.layout)))
+}
 
 impl Remote {
     /// The screens as the thread last read them, without waiting: since
@@ -62,7 +94,7 @@ pub(crate) fn answer(message: u32) -> Option<LRESULT> {
         return None;
     }
     let mut changed = false;
-    Remote::on_thread(|remote| changed = remote.keep_screens(read()));
+    Remote::on_thread(|remote| changed = keep(remote));
     changed.then(|| {
         emit(WindowEvent::ScreensChanged);
         0
@@ -71,8 +103,25 @@ pub(crate) fn answer(message: u32) -> Option<LRESULT> {
 
 /// The screens now; [`NoScreens::NotWhole`] when Windows did not describe
 /// every monitor, or described more than a layout holds.
-pub(crate) fn read() -> Result<Layout, NoScreens> {
-    layout_of(&monitors().ok_or(NoScreens::NotWhole)?)
+pub(crate) fn read() -> Result<Screens, NoScreens> {
+    screens_of(&monitors().ok_or(NoScreens::NotWhole)?)
+}
+
+/// The screens `monitors` make: their layout, and the corner it is
+/// counted from.
+pub(crate) fn screens_of(monitors: &[Monitor]) -> Result<Screens, NoScreens> {
+    let corner = corner(monitors).ok_or(NoScreens::NotWhole)?;
+    Ok(Screens {
+        layout: Arc::new(layout_of(monitors)?),
+        corner,
+    })
+}
+
+/// The top-left corner of `monitors`' bounding box; `None` for none.
+fn corner(monitors: &[Monitor]) -> Option<(i32, i32)> {
+    let left = monitors.iter().map(|monitor| monitor.left).min()?;
+    let top = monitors.iter().map(|monitor| monitor.top).min()?;
+    Some((left, top))
 }
 
 /// The layout of `monitors`, counted from their bounding box's top-left
@@ -80,11 +129,7 @@ pub(crate) fn read() -> Result<Layout, NoScreens> {
 /// than a layout holds, or one with no area, no DPI or a side past what a
 /// layout counts.
 pub(crate) fn layout_of(monitors: &[Monitor]) -> Result<Layout, NoScreens> {
-    let left = monitors.iter().map(|monitor| monitor.left).min();
-    let top = monitors.iter().map(|monitor| monitor.top).min();
-    let (Some(left), Some(top)) = (left, top) else {
-        return Err(NoScreens::NotWhole);
-    };
+    let (left, top) = corner(monitors).ok_or(NoScreens::NotWhole)?;
     let outputs = monitors
         .iter()
         .map(|monitor| output(monitor, left, top))

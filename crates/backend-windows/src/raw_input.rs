@@ -300,6 +300,16 @@ pub(crate) struct RawMouse {
     pub(crate) marked: bool,
 }
 
+impl Raw {
+    /// Whether the program sent it.
+    pub(crate) fn marked(&self) -> bool {
+        match self {
+            Raw::Key(key) => key.marked,
+            Raw::Mouse(mouse) => mouse.marked,
+        }
+    }
+}
+
 /// A `WM_INPUT` whose event Windows would not hand over: what it said is
 /// lost, so whatever was held may have changed unheard.
 pub(crate) struct Unread;

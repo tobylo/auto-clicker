@@ -53,6 +53,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::message_thread::Remote;
 use crate::output::keys::{self, Code, code};
+use crate::pointer;
 use crate::raw_input::{self, Holder, Raw, RawKey, Unread};
 use crate::watchdog::Table;
 
@@ -271,14 +272,30 @@ struct Active {
 enum Said {
     Hotkey(HotkeyEvent),
     Heard(Heard),
+    /// The pointer's position before the event being handled: it goes at
+    /// the time of the recording's event before, of this tick count
+    /// ([`At::After`]).
+    Position(Heard, u32),
 }
 
 /// What the thread sends, with where it goes.
 enum Sent {
     Hotkey(Sink, HotkeyEvent),
-    /// Heard for the recording with this id, from input at this tick
-    /// count.
-    Heard(RecordSink, u64, Heard, u32),
+    /// Heard for the recording with this id, from input at this time.
+    Heard(RecordSink, u64, Heard, At),
+}
+
+/// When what a recording heard happened.
+#[derive(Clone, Copy)]
+enum At {
+    /// At this tick count: its message's time.
+    Tick(u32),
+    /// At the time of the recording's event of this tick count, the one
+    /// before: a position before an event is where the events before it
+    /// left the pointer. When what that event was heard as went last, at
+    /// its very instant, so the recording's stamps, which never go back,
+    /// put the position right after it.
+    After(u32),
 }
 
 impl Sent {
@@ -316,11 +333,30 @@ fn deliver(sent: Vec<Sent>) {
     for sent in sent {
         match sent {
             Sent::Hotkey(send, event) => send(event),
-            Sent::Heard(sink, id, heard, tick) => {
-                let when = at.checked_sub(age(now, tick)).unwrap_or(at);
+            Sent::Heard(sink, id, heard, time) => {
+                let when = stamp(time, id, (now, at), LAST_HEARD.get());
+                let (At::Tick(tick) | At::After(tick)) = time;
+                LAST_HEARD.set(Some((id, tick, when)));
                 sink(id, Recorded::Heard(heard, when));
             }
         }
+    }
+}
+
+/// When what recording `id` heard at `time` happened, the tick count and
+/// the instant being `now`; `last` is what recording went last, the tick
+/// count it was at and its instant, which a position after it takes
+/// ([`At::After`]).
+fn stamp(
+    time: At,
+    id: u64,
+    (tick_now, now): (u32, Instant),
+    last: Option<(u64, u32, Instant)>,
+) -> Instant {
+    let from_tick = |tick| now.checked_sub(age(tick_now, tick)).unwrap_or(now);
+    match (time, last) {
+        (At::After(tick), Some((recording, went, when))) if recording == id && went == tick => when,
+        (At::Tick(tick) | At::After(tick), _) => from_tick(tick),
     }
 }
 
@@ -370,6 +406,12 @@ thread_local! {
     /// The tick count of the input the thread handles now: what it hears
     /// is stamped with it ([`with_active`]).
     static TICK: Cell<u32> = const { Cell::new(0) };
+    /// Where the pointer was when the input the thread handles now was
+    /// posted: before that input's own move ([`pointer`]).
+    static PLACE: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+    /// The recording that heard something last, the tick count it was at,
+    /// and when that was.
+    static LAST_HEARD: Cell<Option<(u64, u32, Instant)>> = const { Cell::new(None) };
 }
 
 /// Hears the input desktop switch (to UAC's secure desktop and back, say),
@@ -665,6 +707,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     // SAFETY: plain call; the time of the message this thread took last,
     // the WM_HOTKEY, read before the drain takes others.
     let fired_at = unsafe { GetMessageTime() }.cast_unsigned();
+    let fired_place = pointer::message_place();
     let (mut sent, mut times): (Vec<Sent>, Vec<u32>) = drain_timed(hwnd)
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
@@ -678,6 +721,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
         found.map(|&(_, action)| action)
     });
     TICK.set(fired_at);
+    PLACE.set(fired_place);
     let mut latest = sent.len();
     let mut fired = match action {
         Some(action) => match same_press(&mut sent, &mut times, fired_at, action) {
@@ -702,10 +746,45 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
         place_firing(&mut sent, &times, firing);
     }
     sent.extend(fired);
+    if action == Some(Action::ToggleRecording) {
+        read_before_the_stop(hwnd, &mut sent);
+    }
     // After the press that fired: the hotkey's key is down, and the
     // recording never heard it go down otherwise.
     sent.extend(owed_reread(hwnd));
     deliver(sent);
+}
+
+/// The pointer's position once more before the press that stops the
+/// recording, so its last move has one (#117): where the `WM_HOTKEY` says
+/// the pointer was as the hotkey went down. It is sent even where the
+/// last position was, which may have gone after the press, where the
+/// recording no longer takes it.
+fn read_before_the_stop(hwnd: HWND, sent: &mut Vec<Sent>) {
+    let Some(press) = before_the_stop(sent) else {
+        return;
+    };
+    let read = with_active(hwnd, |active, _| match &mut active.recording {
+        Some(recording) => {
+            let before = recording.event_before(TICK.get());
+            let placed = recording.place(pointer::read(PLACE.get()), true);
+            placed
+                .map(|heard| Said::Position(heard, before))
+                .into_iter()
+                .collect()
+        }
+        None => Vec::new(),
+    });
+    for (offset, one) in read.into_iter().enumerate() {
+        sent.insert(press.saturating_add(offset), one);
+    }
+}
+
+/// Where the read before the stop goes among `sent`: before the press that
+/// stops the recording, if one is there.
+fn before_the_stop(sent: &[Sent]) -> Option<usize> {
+    let stop = Some(Action::ToggleRecording);
+    sent.iter().position(|one| one.firing() == stop)
 }
 
 /// The recording's press of `action` alone: its key repeating while the
@@ -798,6 +877,7 @@ fn place(sent: &mut Vec<Sent>, times: &[u32], firing: Firing, binding: Binding) 
 fn input(hwnd: HWND, lparam: LPARAM) {
     // SAFETY: plain call; the time of this WM_INPUT.
     TICK.set(unsafe { GetMessageTime() }.cast_unsigned());
+    PLACE.set(pointer::message_place());
     let mut sent = heard(hwnd, lparam);
     sent.extend(owed_reread(hwnd));
     deliver(sent);
@@ -820,23 +900,46 @@ fn heard(hwnd: HWND, lparam: LPARAM) -> Vec<Sent> {
             });
         }
     };
-    with_active(hwnd, |active, keyboard| match raw {
-        Raw::Key(key) => key_input(active, &key, keyboard),
-        Raw::Mouse(mouse) => match &mut active.recording {
-            // The program's own is never heard (decision 8), but its
-            // button let go has what is held read again, as for a key.
-            Some(_) if mouse.marked && mouse.lets_go() => {
-                reread(active);
-                Vec::new()
-            }
-            Some(recording) if !mouse.marked => recording
-                .mouse(&mouse)
-                .into_iter()
-                .map(Said::Heard)
-                .collect(),
-            _ => Vec::new(),
-        },
+    with_active(hwnd, |active, keyboard| {
+        let mut said = match raw.marked() {
+            false => position_before(active),
+            true => Vec::new(),
+        };
+        said.extend(match raw {
+            Raw::Key(key) => key_input(active, &key, keyboard),
+            Raw::Mouse(mouse) => match &mut active.recording {
+                // The program's own is never heard (decision 8), but its
+                // button let go has what is held read again, as for a key.
+                Some(_) if mouse.marked && mouse.lets_go() => {
+                    reread(active);
+                    Vec::new()
+                }
+                Some(recording) if !mouse.marked => recording
+                    .mouse(&mouse)
+                    .into_iter()
+                    .map(Said::Heard)
+                    .collect(),
+                _ => Vec::new(),
+            },
+        });
+        said
     })
+}
+
+/// The pointer's position for the recording, if one runs, to go before
+/// an event of the user's: where its message says the pointer was, before
+/// the event's own move.
+fn position_before(active: &mut Active) -> Vec<Said> {
+    let Some(recording) = &mut active.recording else {
+        return Vec::new();
+    };
+    let before = recording.event_before(TICK.get());
+    recording.followed_by(TICK.get());
+    let placed = recording.place(pointer::read(PLACE.get()), false);
+    placed
+        .map(|heard| Said::Position(heard, before))
+        .into_iter()
+        .collect()
 }
 
 /// What the user holds is to be read again for the recording, if one
@@ -941,6 +1044,7 @@ fn drain_timed(hwnd: HWND) -> Vec<(u32, Vec<Sent>)> {
             return sent;
         }
         TICK.set(message.time);
+        PLACE.set((message.pt.x, message.pt.y));
         sent.push((message.time, heard(hwnd, message.lParam)));
         // SAFETY: the message as Windows queued it; its default handling
         // frees the raw input's data.
@@ -967,7 +1071,12 @@ fn with_active(
                 Said::Hotkey(event) => Some(Sent::Hotkey(Arc::clone(&active.send), event)),
                 Said::Heard(heard) => {
                     let (id, sink) = recording.as_ref()?;
-                    Some(Sent::Heard(Arc::clone(sink), *id, heard, TICK.get()))
+                    let at = At::Tick(TICK.get());
+                    Some(Sent::Heard(Arc::clone(sink), *id, heard, at))
+                }
+                Said::Position(heard, before) => {
+                    let (id, sink) = recording.as_ref()?;
+                    Some(Sent::Heard(Arc::clone(sink), *id, heard, At::After(before)))
                 }
             })
             .collect()

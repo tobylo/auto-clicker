@@ -8,6 +8,16 @@
 //! event's own; the wheel goes in whole notches, its remainder kept for the
 //! next turn of the same recording. What the program sent is never heard
 //! (decision 8): the caller drops a marked event whole.
+//!
+//! Before each event of the user's goes the pointer's position
+//! ([`Recording::place`], WN09c): where its message says the pointer was,
+//! which is where the events before it left it, since Windows moves the
+//! pointer for an event only after posting the event. So a move takes the
+//! position of the next event, a click with no motion its own, and a click
+//! that came with motion the next event's, which playback sends before the
+//! click. An unchanged position is not sent again: a game that puts a
+//! shown pointer back in the middle after each move then gets its moves
+//! played as recorded.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,7 +25,7 @@ use std::time::Instant;
 
 use auto_clicker_core::input::{Button, Held, Key};
 use auto_clicker_core::message::Quoted;
-use auto_clicker_core::recording::{Heard, HeldNow, KeyInput};
+use auto_clicker_core::recording::{Heard, HeldNow, KeyInput, Layout, Point, PointerSource};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_DECIMAL, VK_LBUTTON, VK_MBUTTON, VK_NUMPAD0, VK_RBUTTON, VK_XBUTTON1,
@@ -32,6 +42,7 @@ use super::{layouts_give, moves, virtual_key};
 use crate::delivery::foreground_takes_input;
 use crate::output::keys::{self, Code};
 use crate::output::received_key;
+use crate::pointer::Placed;
 use crate::raw_input::{self, Holder, RawMouse};
 use crate::watchdog::Table;
 
@@ -94,6 +105,10 @@ pub(super) struct Recording {
     sink: RecordSink,
     /// The wheel's turn short of a whole notch.
     rest: i32,
+    /// The last position sent, and the screens it was placed on.
+    placed: Option<(Point, Arc<Layout>)>,
+    /// The tick count of the user's last event heard for it.
+    last_event: Option<u32>,
 }
 
 impl Recording {
@@ -106,7 +121,13 @@ impl Recording {
             sink(id, Recorded::Lost(why.into()));
             return None;
         }
-        Some(Recording { id, sink, rest: 0 })
+        Some(Recording {
+            id,
+            sink,
+            rest: 0,
+            placed: None,
+            last_event: None,
+        })
     }
 
     /// Its id and where what it heard goes, to send once the thread's
@@ -128,6 +149,40 @@ impl Recording {
             heard.extend(self.turn(mouse.wheel));
         }
         heard
+    }
+
+    /// The tick count of the user's event before one at `tick`, the time
+    /// a position before that one goes at: `tick` itself before the first.
+    pub(super) fn event_before(&self, tick: u32) -> u32 {
+        self.last_event.unwrap_or(tick)
+    }
+
+    /// The user's event at `tick` was heard: the next one's position goes
+    /// at its time.
+    pub(super) fn followed_by(&mut self, tick: u32) {
+        self.last_event = Some(tick);
+    }
+
+    /// The position `read`, to go before the event being handled; `None`
+    /// where the last one sent was, unless `always`. A pointer that is
+    /// hidden or cannot be read (`None`) is forgotten, so the first read
+    /// after it is sent.
+    pub(super) fn place(&mut self, read: Option<Placed>, always: bool) -> Option<Heard> {
+        let Some(Placed { point, on }) = read else {
+            self.placed = None;
+            return None;
+        };
+        let same =
+            |(last, screens): &(Point, Arc<Layout>)| *last == point && Arc::ptr_eq(screens, &on);
+        if !always && self.placed.as_ref().is_some_and(same) {
+            return None;
+        }
+        self.placed = Some((point, Arc::clone(&on)));
+        Some(Heard::Position {
+            point,
+            by: PointerSource::Windows,
+            on,
+        })
     }
 
     /// The whole notches a turn of the wheel by `by` makes, with what was

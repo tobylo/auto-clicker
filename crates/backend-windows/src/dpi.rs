@@ -7,7 +7,9 @@
 use std::io;
 
 use windows_sys::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_AWARENESS_PER_MONITOR_AWARE,
+    GetAwarenessFromDpiAwarenessContext, GetThreadDpiAwarenessContext,
+    SetProcessDpiAwarenessContext,
 };
 
 /// Makes this process per-monitor DPI aware (version 2). Called before the
@@ -23,4 +25,14 @@ pub fn become_per_monitor_aware() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// Whether the calling thread is per-monitor DPI aware: what it reads of
+/// the pointer and the screens is then in physical pixels. A thread takes
+/// the process's awareness unless it sets its own, which none here does.
+#[allow(unsafe_code)]
+pub fn per_monitor_aware() -> bool {
+    // SAFETY: plain calls; the context is this thread's own.
+    let awareness = unsafe { GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext()) };
+    awareness == DPI_AWARENESS_PER_MONITOR_AWARE
 }

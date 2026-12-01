@@ -303,6 +303,10 @@ fn no_positions(said: &Said<'_>) {
             NoPositions::Pointer(NoPointer::DisplayNoPosition),
             "Wayland-displayen gav ingen pekarposition; se loggen",
         ),
+        (
+            NoPositions::Pointer(NoPointer::NotDpiAware),
+            "programmet kunde inte göras DPI-medvetet per skärm; se loggen",
+        ),
     ];
     for (why, swedish) in reasons {
         assert_eq!(

@@ -2,7 +2,8 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    GetSystemMetrics, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
 };
 
 use super::*;
@@ -209,18 +210,27 @@ fn a_display_change_reads_the_screens_again_and_tells_only_a_change() {
 fn the_screens_are_the_monitors_in_physical_pixels() {
     // Set once per process; a second test setting it again is refused.
     let _ = become_per_monitor_aware();
-    let layout = read().unwrap();
+    let screens = read().unwrap();
+    let layout = &screens.layout;
     let metric = |index| u32::try_from(system_metric(index)).unwrap();
     assert_eq!(
-        size(&layout),
+        size(layout),
         (metric(SM_CXVIRTUALSCREEN), metric(SM_CYVIRTUALSCREEN)),
         "{layout:?}"
+    );
+    // Counted from the virtual desktop's corner, as absolute moves are.
+    assert_eq!(
+        screens.corner,
+        (
+            system_metric(SM_XVIRTUALSCREEN),
+            system_metric(SM_YVIRTUALSCREEN)
+        )
     );
     assert_eq!(
         layout.outputs().len(),
         usize::try_from(metric(SM_CMONITORS)).unwrap()
     );
-    println!("screens: {:?}", outputs(&layout));
+    println!("screens: {:?}", outputs(layout));
 }
 
 #[allow(unsafe_code)]

@@ -82,6 +82,7 @@ fn no_pointer(why: NoPointer) -> &'static str {
         NoPointer::HyprlandUnreadable => "Hyprland svarade i en form som programmet inte kan läsa",
         NoPointer::HyprlandOtherDisplay => "Hyprlands socket hör till en annan Wayland-display",
         NoPointer::DisplayNoPosition => "Wayland-displayen gav ingen pekarposition; se loggen",
+        NoPointer::NotDpiAware => "programmet kunde inte göras DPI-medvetet per skärm; se loggen",
     }
 }
 

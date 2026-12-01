@@ -146,6 +146,7 @@ pub(super) fn no_pointers() -> Vec<NoPointer> {
         NoPointer::HyprlandUnreadable,
         NoPointer::HyprlandOtherDisplay,
         NoPointer::DisplayNoPosition,
+        NoPointer::NotDpiAware,
     ]
 }
 

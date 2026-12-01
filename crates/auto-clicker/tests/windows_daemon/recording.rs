@@ -1,6 +1,7 @@
 //! Recording in the daemon (#142): a recording made by its hotkey keeps
 //! what the user did and leaves the hotkey out, also behind a window that
-//! turns hotkeys off, and plays back to the same clicks.
+//! turns hotkeys off, and plays back to the same clicks, at the same places
+//! (WN09c).
 
 use super::*;
 
@@ -80,9 +81,9 @@ fn a_recording_by_hotkey_keeps_the_users_clicks_and_keys_and_leaves_its_hotkey_o
         for hotkey in ["KEY_F7", "KEY_LEFTCTRL", "KEY_LEFTSHIFT"] {
             assert!(!recording.contains(hotkey), "{hotkey} in {recording}");
         }
-        // It plays back to the same clicks, where the pointer is (its
-        // positions come with WN09c), from its hotkey, which at idle needs
-        // a plain window in front.
+        // It plays back to the same clicks from its hotkey, which at idle
+        // needs a plain window in front (where they land:
+        // `a_recording_replays_to_the_same_clicks_at_the_same_places`).
         let front = match no_hotkeys {
             true => {
                 drop(front);
@@ -104,4 +105,135 @@ fn a_recording_by_hotkey_keeps_the_users_clicks_and_keys_and_leaves_its_hotkey_o
         drop(front);
         drop(home);
     }
+}
+
+/// The left button-ups the test's windows heard after the first `since`.
+fn clicked_since(since: usize) -> Vec<desktop::Point> {
+    desktop::Front::left_ups_at().split_off(since)
+}
+
+#[test]
+#[ignore = "records and plays clicks at places in the desktop: run in the WN01 VM through `vm run`, and on the PC (125 %) through `pc run`"]
+fn a_recording_replays_to_the_same_clicks_at_the_same_places() {
+    // The daemon's physical pixels: this process reads where clicks land
+    // in them too.
+    let _ = auto_clicker_backend_windows::become_per_monitor_aware();
+    let (home, daemon) = with_hotkeys("record-places", HOLD_F13);
+    let pid = daemon.process();
+    let icon = promoted_icon(pid);
+    let front = in_front(false);
+    let corner = front.area();
+    combination(F7);
+    // Read with the pointer on the tray icon: it goes back to the window.
+    popup_once(pid, icon, |text| titled(text, "recording", "spelar in"));
+    desktop::move_pointer(desktop::Point {
+        x: corner.left + 150,
+        y: corner.top + 150,
+    })
+    .unwrap();
+    assert!(front.in_front(), "the window lost the focus");
+    let since = desktop::Front::left_ups_at().len();
+    // Moves as a mouse makes them, then a click where they left the
+    // pointer, with no motion of its own.
+    for _ in 0..3 {
+        desktop::move_by(30, 10).unwrap();
+        sleep(Duration::from_millis(30));
+    }
+    sleep(Duration::from_millis(200));
+    desktop::click(desktop::pointer().unwrap(), desktop::Button::Left).unwrap();
+    sleep(Duration::from_millis(200));
+    // More moves, and a click whose press comes with a move.
+    for _ in 0..2 {
+        desktop::move_by(40, 30).unwrap();
+        sleep(Duration::from_millis(30));
+    }
+    desktop::click_moving(25, 15).unwrap();
+    sleep(Duration::from_millis(200));
+    // A last move, which only the stop's read places.
+    desktop::move_by(-60, 40).unwrap();
+    sleep(Duration::from_millis(200));
+    let ended_at = desktop::pointer().unwrap();
+    let clicked = clicked_since(since);
+    assert_eq!(clicked.len(), 2, "{clicked:?}");
+    combination(F7);
+    let recording = wait_for("the recording saved", || saved(&home).pop());
+    println!("recorded: {recording}");
+    assert!(
+        recording.contains(r#""positions_from":"windows""#),
+        "{recording}"
+    );
+    // From elsewhere, it plays back to the same clicks at the same places,
+    // and leaves the pointer where the recording's last move did.
+    desktop::move_pointer(desktop::Point {
+        x: corner.left + 500,
+        y: corner.top + 400,
+    })
+    .unwrap();
+    sleep(REOPEN);
+    let since = desktop::Front::left_ups_at().len();
+    combination(F8);
+    let played = wait_for("the recorded clicks played", || {
+        let played = clicked_since(since);
+        (played.len() == clicked.len()).then_some(played)
+    });
+    assert_eq!(played, clicked);
+    wait_for("the pointer where the recording left it", || {
+        (desktop::pointer().unwrap() == ended_at).then_some(())
+    });
+    assert!(front.in_front(), "the window lost the focus");
+    drop(front);
+    drop(home);
+}
+
+#[test]
+#[ignore = "records behind a window that hides the pointer: run in the WN01 VM through `vm run`"]
+fn no_position_is_recorded_while_the_pointer_is_hidden() {
+    let _ = auto_clicker_backend_windows::become_per_monitor_aware();
+    let (home, daemon) = with_hotkeys("record-hidden", HOLD_F13);
+    let pid = daemon.process();
+    let icon = promoted_icon(pid);
+    // Shown over a plain window, the pointer's moves have positions; over a
+    // window that hides it, as a game holding it does, they have none.
+    for hiding in [false, true] {
+        let front = match hiding {
+            true => {
+                let front = desktop::Front::open_hiding().unwrap();
+                sleep(REOPEN);
+                desktop::click(front.area().centre(), desktop::Button::Left).unwrap();
+                wait_for("the hiding window in front", || {
+                    front.in_front().then_some(())
+                });
+                front
+            }
+            false => in_front(false),
+        };
+        combination(F7);
+        // Read with the pointer on the tray icon: it goes back over the
+        // window.
+        popup_once(pid, icon, |text| titled(text, "recording", "spelar in"));
+        desktop::move_pointer(front.area().centre()).unwrap();
+        for _ in 0..4 {
+            desktop::move_by(20, 10).unwrap();
+            sleep(Duration::from_millis(30));
+        }
+        desktop::click_moving(5, 5).unwrap();
+        sleep(Duration::from_millis(200));
+        combination(F7);
+        let recording = wait_for("the recording saved", || saved(&home).pop());
+        println!("hiding: {hiding}: {recording}");
+        assert!(recording.contains(r#""move""#), "{recording}");
+        assert_eq!(count(&recording, "press", "BTN_LEFT"), 1, "{recording}");
+        // The pointer was on the tray icon before it came over the window:
+        // where it was then is a position like any other.
+        let over_the_window = &recording[recording.find(r#""move""#).unwrap()..];
+        assert_eq!(over_the_window.contains(r#""at""#), !hiding, "{recording}");
+        for file in std::fs::read_dir(home.0.join(r"local\auto-clicker\recordings")).unwrap() {
+            let path = file.unwrap().path();
+            if path.file_name().and_then(|name| name.to_str()) != Some(HELD_F13) {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        drop(front);
+    }
+    drop(home);
 }

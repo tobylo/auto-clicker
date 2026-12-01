@@ -10,7 +10,10 @@
 //! channel, in the order the thread heard it, each recording event stamped
 //! there on the event clock and tagged with its recording, so the recorder
 //! has a hotkey's press before the controller hears the hotkey, and nothing
-//! heard for a recording that ended reaches the next.
+//! heard for a recording that ended reaches the next. The stamps go up by
+//! at least a microsecond each, so what the thread heard in one tick keeps
+//! its order on the event clock: a position read before an event lands
+//! before it, and after the events before it (WN09c).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -19,7 +22,7 @@ use std::time::{Duration, Instant};
 use auto_clicker_backend_windows::watchdog::Table;
 use auto_clicker_backend_windows::{
     HotkeyReading, RecordSink, Recorded, Remote, Sink, Wake, Watched, foreground_takes_input,
-    local_time,
+    local_time, per_monitor_aware,
 };
 use auto_clicker_core::controller::{
     HotkeyReader, HotkeySender, InputLifetime, LayoutSignal, LayoutWatch, OpenInput, Platform,
@@ -27,7 +30,7 @@ use auto_clicker_core::controller::{
 };
 use auto_clicker_core::hotkeys::{DeviceId, HotkeyEvent, HotkeyStatus, Unavailable};
 use auto_clicker_core::input::Input;
-use auto_clicker_core::message::{NoOnScreen, NoScreens};
+use auto_clicker_core::message::{NoOnScreen, NoPointer, NoScreens};
 use auto_clicker_core::on_screen;
 use auto_clicker_core::recording::{Layout, LocalTime, RecordingFeed, Stamp, recordings_dir};
 use tokio::sync::{mpsc, watch};
@@ -165,6 +168,20 @@ impl Platform for Windows {
         recordings_dir()
     }
 
+    /// The message thread reads where the pointer is while a recording
+    /// runs, in physical pixels as the screens are: only when the process
+    /// is per-monitor DPI aware, which `main` asks for before any window
+    /// exists, and the thread reads nothing otherwise.
+    fn pointer(&self) -> Result<(), NoPointer> {
+        if self.thread.get().is_none() {
+            return Err(NoPointer::NoSource);
+        }
+        if !per_monitor_aware() {
+            return Err(NoPointer::NotDpiAware);
+        }
+        Ok(())
+    }
+
     /// Windows shows the display on any desktop (WN11): a screen it cannot
     /// show on is that screen's to log.
     fn on_screen(&self) -> Result<(), NoOnScreen> {
@@ -206,7 +223,7 @@ fn sinks(said: &mpsc::UnboundedSender<Said>, started: Instant) -> (Sink, RecordS
             Recorded::Lost(_) => Instant::now(),
         };
         let mut last = last.lock().unwrap_or_else(PoisonError::into_inner);
-        *last = when.saturating_duration_since(started).max(*last);
+        *last = after(*last, when.saturating_duration_since(started));
         let _ = recording.send(Said::Recorded {
             recording: id,
             at: *last,
@@ -214,6 +231,12 @@ fn sinks(said: &mpsc::UnboundedSender<Said>, started: Instant) -> (Sink, RecordS
         });
     });
     (sink, record)
+}
+
+/// The stamp of what was heard at `when` on the event clock, `last` the
+/// stamp before it: never before it, and at least a microsecond after.
+fn after(last: Duration, when: Duration) -> Duration {
+    when.max(last.saturating_add(Duration::from_micros(1)))
 }
 
 /// Hands the thread what the controller asked of the reader. One whose
@@ -270,5 +293,21 @@ fn pass(said: Said, feed: &RecordingFeed, send: &HotkeySender) {
             recorded: Recorded::Lost(why),
             ..
         } => send.send(HotkeyEvent::RecordingLost { recording, why }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stamps_go_up_by_a_microsecond_at_least() {
+        let micros = Duration::from_micros;
+        // Later than the last: as it happened.
+        assert_eq!(after(micros(10), micros(500)), micros(500));
+        // At or before the last, as in one tick: just after it.
+        assert_eq!(after(micros(500), micros(500)), micros(501));
+        assert_eq!(after(micros(500), micros(20)), micros(501));
+        assert_eq!(after(Duration::MAX, micros(20)), Duration::MAX);
     }
 }

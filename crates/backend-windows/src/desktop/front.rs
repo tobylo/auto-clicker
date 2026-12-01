@@ -1,11 +1,13 @@
-//! A window of the test's own in front, a stand-in for a game: plain, or
+//! A window of the test's own in front, a stand-in for a game: plain,
 //! reading the keyboard in raw input with `RIDEV_NOHOTKEYS`, which turns
-//! every registered hotkey off while it has focus (0006 point 5).
+//! every registered hotkey off while it has focus (0006 point 5), or hiding
+//! the pointer over it, as a game holding the pointer does (WN09c).
 
+use std::cell::Cell;
 use std::io;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -14,12 +16,12 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_NOHOTKEYS, RegisterRawInputDevices};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
-    GetMessageW, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOW, ShowWindow,
-    UnregisterClassW, WM_APP, WM_DESTROY, WM_KEYUP, WM_LBUTTONUP, WM_SYSKEYUP, WNDCLASSW,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    GetMessagePos, GetMessageW, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOW,
+    SetCursor, ShowCursor, ShowWindow, UnregisterClassW, WM_APP, WM_DESTROY, WM_KEYUP,
+    WM_LBUTTONUP, WM_SETCURSOR, WM_SYSKEYUP, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
-use super::Area;
+use super::{Area, Point};
 use crate::message::wide;
 
 /// Asks the window to close.
@@ -31,6 +33,13 @@ static CLASSES: AtomicU64 = AtomicU64::new(0);
 static KEY_UPS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
 /// How many left button-ups the test's windows were sent.
 static LEFT_UPS: AtomicU32 = AtomicU32::new(0);
+/// Where the pointer was for each of them, in screen coordinates.
+static LEFT_UPS_AT: Mutex<Vec<Point>> = Mutex::new(Vec::new());
+
+thread_local! {
+    /// Whether this thread's window hides the pointer over it.
+    static HIDING: Cell<bool> = const { Cell::new(false) };
+}
 
 /// The window, on a thread of its own, until dropped.
 pub struct Front {
@@ -46,9 +55,25 @@ impl Front {
     /// # Errors
     /// The window or its registration could not be made.
     pub fn open(no_hotkeys: bool) -> io::Result<Front> {
+        Front::opened(no_hotkeys, false)
+    }
+
+    /// Opens a plain window that hides the pointer over it, as a game
+    /// holding the pointer does: Windows then reports it not showing.
+    ///
+    /// # Errors
+    /// The window could not be made.
+    pub fn open_hiding() -> io::Result<Front> {
+        Front::opened(false, true)
+    }
+
+    fn opened(no_hotkeys: bool, hiding: bool) -> io::Result<Front> {
         // A rendezvous: a window sent is one the opener took.
         let (ready, made) = mpsc::sync_channel(0);
-        let thread = thread::spawn(move || serve(no_hotkeys, &ready));
+        let thread = thread::spawn(move || {
+            HIDING.set(hiding);
+            serve(no_hotkeys, &ready);
+        });
         let window = made
             .recv_timeout(Duration::from_secs(10))
             .map_err(|_| io::Error::other("the window was not made in time"))??;
@@ -80,6 +105,16 @@ impl Front {
     /// process started.
     pub fn left_ups() -> u32 {
         LEFT_UPS.load(Ordering::Acquire)
+    }
+
+    /// Where the pointer was for each left button-up the test's windows
+    /// were sent since the process started, in order: in physical pixels
+    /// once the process is per-monitor DPI aware.
+    pub fn left_ups_at() -> Vec<Point> {
+        LEFT_UPS_AT
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Whether it is the window in front.
@@ -129,6 +164,10 @@ fn serve(no_hotkeys: bool, ready: &mpsc::SyncSender<io::Result<usize>>) {
         unsafe { DestroyWindow(hwnd) };
     }
     if window.is_some() && heard {
+        if HIDING.get() {
+            // SAFETY: plain call; this thread's count, which ends with it.
+            unsafe { ShowCursor(0) };
+        }
         let mut message = MSG::default();
         // SAFETY: `message` is a live `MSG`; every message of this thread.
         while unsafe { GetMessageW(&mut message, null_mut(), 0, 0) } > 0 {
@@ -221,7 +260,28 @@ unsafe extern "system" fn procedure(
             // SAFETY: what Windows passed in.
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
+        WM_SETCURSOR if HIDING.get() => {
+            // SAFETY: plain call; no cursor over this window.
+            unsafe { SetCursor(null_mut()) };
+            1
+        }
         WM_LBUTTONUP => {
+            // SAFETY: plain call; where the pointer was for this message,
+            // each half a signed 16-bit coordinate.
+            let at = unsafe { GetMessagePos() };
+            let half = |bits: u32| {
+                i32::from(i16::from_ne_bytes(
+                    u16::try_from(bits & 0xFFFF).unwrap_or(0).to_ne_bytes(),
+                ))
+            };
+            let point = Point {
+                x: half(at),
+                y: half(at >> 16),
+            };
+            LEFT_UPS_AT
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(point);
             LEFT_UPS.fetch_add(1, Ordering::AcqRel);
             // SAFETY: what Windows passed in.
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }

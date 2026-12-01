@@ -496,7 +496,7 @@ fn serve(
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(Window(hwnd));
     // Once the window exists, so a change after the reading reaches it.
-    shared.keep_screens(screens::read());
+    screens::keep(shared);
     // The display first: a registration that fails says so before the
     // session's first read can allow a start.
     watch_display(hwnd);

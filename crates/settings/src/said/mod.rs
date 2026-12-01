@@ -92,6 +92,7 @@ impl Said<'_> {
             NoPointer::HyprlandUnreadable => t.invoke_no_pointer_hyprland_unreadable(),
             NoPointer::HyprlandOtherDisplay => t.invoke_no_pointer_hyprland_other_display(),
             NoPointer::DisplayNoPosition => t.invoke_no_pointer_display_no_position(),
+            NoPointer::NotDpiAware => t.invoke_no_pointer_not_dpi_aware(),
         }
     }
 
