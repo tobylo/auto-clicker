@@ -155,7 +155,10 @@ impl<P: Platform> Controller<P> {
                         settings,
                         replace,
                         without_modifier,
-                    } => Some(self.save_settings(&settings, replace, &without_modifier)),
+                    } => match self.checked_save(&settings, &without_modifier) {
+                        Ok(config) => self.save_checked(id, config, replace),
+                        Err(outcome) => Some(outcome),
+                    },
                     Ask::Capture(capture) => self.start_capture(id, capture),
                     Ask::Pressed(pressed) => Some(self.pressed(pressed)),
                     Ask::ConfigureShortcuts { activation_token } => {
@@ -172,42 +175,67 @@ impl<P: Platform> Controller<P> {
         }
     }
 
-    fn save_settings(
-        &mut self,
-        draft: &Draft,
-        replace: bool,
-        without_modifier: &[Action],
-    ) -> Outcome {
+    /// The config a save's `draft` gives, once checked; else the answer.
+    fn checked_save(&self, draft: &Draft, without_modifier: &[Action]) -> Result<Config, Outcome> {
         if !self.settled() {
-            return Outcome::Busy;
+            return Err(Outcome::Busy);
         }
-        let config = match draft.to_config().and_then(|config| self.allowed(config)) {
-            Ok(config) => config,
-            Err(refusal) => return Outcome::Refused(refusal),
-        };
+        let config = draft
+            .to_config()
+            .and_then(|config| self.allowed(config))
+            .map_err(Outcome::Refused)?;
         let unagreed = self.new_without_modifier(&config.hotkeys, without_modifier);
         if !unagreed.is_empty() {
-            return Outcome::Confirm(Confirm::WithoutModifier(unagreed));
+            return Err(Outcome::Confirm(Confirm::WithoutModifier(unagreed)));
         }
-        let outcome = match self.settings.file.save(&config, replace) {
-            Ok(Saved::Synced) => Outcome::Saved,
-            Ok(Saved::Unsynced(err)) => Outcome::SavedUnsynced(Quoted::new(err.to_string())),
-            Err(SaveError::Stale(stale)) => return Outcome::Confirm(Confirm::Replace(stale)),
-            Err(SaveError::NoPath) => return Outcome::Failed(Failure::NoConfigDirectory),
-            Err(SaveError::Write(err)) => {
-                return Outcome::Failed(Failure::Write(Quoted::new(err.to_string())));
+        Ok(config)
+    }
+
+    /// Request `id`'s save of a checked `config`: written and taken into
+    /// use, or, where its hotkeys are registered first, answered once they
+    /// are.
+    fn save_checked(&mut self, id: u64, config: Config, replace: bool) -> Option<Outcome> {
+        if self.rebinds(&config) {
+            return self.propose(id, config, replace);
+        }
+        Some(self.write_and_use(config, replace))
+    }
+
+    /// Writes `config` and takes it into use, the hotkeys by starting the
+    /// reader again; or says why not.
+    fn write_and_use(&mut self, config: Config, replace: bool) -> Outcome {
+        match self.write(&config, replace) {
+            Ok(outcome) => {
+                self.use_saved(config, false);
+                outcome
             }
-        };
-        self.use_saved(config);
-        outcome
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// Writes `config` to the file: what the window is told when it was
+    /// written, or when it was not.
+    pub(super) fn write(&mut self, config: &Config, replace: bool) -> Result<Outcome, Outcome> {
+        match self.settings.file.save(config, replace) {
+            Ok(Saved::Synced) => Ok(Outcome::Saved),
+            Ok(Saved::Unsynced(err)) => Ok(Outcome::SavedUnsynced(Quoted::new(err.to_string()))),
+            Err(SaveError::Stale(stale)) => Err(Outcome::Confirm(Confirm::Replace(stale))),
+            Err(SaveError::NoPath) => Err(Outcome::Failed(Failure::NoConfigDirectory)),
+            Err(SaveError::Write(err)) => Err(Outcome::Failed(Failure::Write(Quoted::new(
+                err.to_string(),
+            )))),
+        }
     }
 
     /// Whether nothing goes on: no run, start or recording, no open, and
     /// nothing the window waits on.
     pub(super) fn settled(&self) -> bool {
-        matches!(self.state, State::Idle)
-            && self.opening.is_none()
-            && self.settings.pending.is_none()
+        self.idle() && self.settings.pending.is_none()
+    }
+
+    /// Whether no run, start, recording or open goes on.
+    pub(super) fn idle(&self) -> bool {
+        matches!(self.state, State::Idle) && self.opening.is_none()
     }
 
     /// `config` when the daemon as it runs now may take it; else why not.
@@ -247,10 +275,11 @@ impl<P: Platform> Controller<P> {
 
     /// Takes a saved config into use: the clicker (with the screens a
     /// picked point was picked on), playback and tray settings for the next
-    /// start, the hotkeys at once. The controller is
-    /// settled, so the reader can start again: it knows every device. The
-    /// file is valid now.
-    fn use_saved(&mut self, saved: Config) {
+    /// start, the hotkeys at once: `held` when the reader holds them
+    /// already, else by starting it again. The controller is idle, so the
+    /// reader can start again: it knows every device. The file is valid
+    /// now.
+    pub(super) fn use_saved(&mut self, saved: Config, held: bool) {
         let hotkeys_changed = saved.hotkeys != self.config.hotkeys;
         // Everything but `[input]`, which picked the platform at start.
         self.config = Config {
@@ -258,7 +287,7 @@ impl<P: Platform> Controller<P> {
             ..saved.clone()
         };
         self.config_error = None;
-        if hotkeys_changed {
+        if hotkeys_changed && !held {
             self.restart_reader();
         }
         self.settings.saved = saved;

@@ -5,7 +5,7 @@ use super::*;
 use crate::config::Reason;
 use crate::controller::NoRecording;
 use crate::dirs::{NO_CONFIG_DIR, NO_DATA_DIR};
-use crate::hotkeys::{Binding, Refusal};
+use crate::hotkeys::{Binding, NotRegistered, Refusal, Unregistered};
 use crate::input::Key;
 use crate::playback::Fallback;
 
@@ -215,6 +215,13 @@ fn reasons_read_as_before() {
         (
             Reason::DesktopChooses,
             "the desktop delivers the hotkeys: change them in System Settings, under Shortcuts",
+        ),
+        (
+            Reason::NotRegistered(Unregistered {
+                hotkey: hotkey(),
+                why: NotRegistered::Taken,
+            }),
+            "hotkey Ctrl+F6 does not work: another program uses it",
         ),
     ]);
 }

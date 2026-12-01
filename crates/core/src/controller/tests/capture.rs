@@ -309,7 +309,7 @@ async fn desktop_setup() -> Setup {
 }
 
 /// The next command the newest reader got, if one is waiting.
-async fn command(d: &Daemon) -> Option<ReaderCommand> {
+pub(super) async fn command(d: &Daemon) -> Option<ReaderCommand> {
     let mut commands = d.shared.with(|r| r.commands.pop())?;
     let next = timeout(Duration::from_millis(1), commands.next())
         .await

@@ -370,7 +370,11 @@ impl Remote {
     fn owed(&self) -> Option<(Window, Vec<u32>)> {
         let window = (*self.0.window.lock().unwrap_or_else(PoisonError::into_inner))?;
         let tray = self.tray_slot().missed().then_some(WM_TRAY_REFRESH);
-        let messages = tray.into_iter().chain(on_screen::owed(self)).collect();
+        let messages = tray
+            .into_iter()
+            .chain(on_screen::owed(self))
+            .chain(self.hotkeys_owed())
+            .collect();
         Some((window, messages))
     }
 

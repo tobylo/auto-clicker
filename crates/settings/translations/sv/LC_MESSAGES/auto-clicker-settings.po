@@ -460,6 +460,9 @@ msgstr "aktiveringstoken är ogiltig"
 msgid "the desktop did not open its settings"
 msgstr "skrivbordet öppnade inte sina inställningar"
 
+msgid "the new hotkeys were not registered in time; nothing was saved"
+msgstr "de nya snabbtangenterna registrerades inte i tid; inget sparades"
+
 msgid "the desktop delivers the hotkeys: change them in System Settings, under Shortcuts"
 msgstr "skrivbordet levererar snabbtangenterna: ändra dem i Systeminställningar, under Genvägar"
 

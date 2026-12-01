@@ -8,7 +8,7 @@ use std::task::Poll;
 
 use tokio::sync::mpsc;
 
-use crate::hotkeys::{HotkeyEvent, Watching};
+use crate::hotkeys::{Bindings, HotkeyEvent, Watching};
 
 /// A running hotkey reader. The controller polls it inside its own loop and
 /// stops it by dropping it.
@@ -44,6 +44,24 @@ pub enum ReaderCommand {
     /// and to a new reader when it is not nothing. A reader that reads the
     /// keyboards all the time, or the desktop's shortcuts, ignores it.
     Watch(Watching),
+    /// Register these bindings beside the reader's own, which keep
+    /// working, and answer with [`HotkeyEvent::Reserved`]; with `None`,
+    /// let go of what the last proposal registered. Sent only where the
+    /// platform rebinds in place ([`super::Platform::rebinds_in_place`]).
+    Propose(Option<Proposal>),
+    /// Take these bindings, which the proposal of the same number holds,
+    /// in place of the reader's own, and let go of the old ones it no
+    /// longer binds. They are taken even where the proposal is not held.
+    Commit(Proposal),
+}
+
+/// Bindings a save would bind, for the reader to register beside its own
+/// before the file is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Proposal {
+    /// The number its answer carries.
+    pub operation: u64,
+    pub bindings: Bindings,
 }
 
 /// Where a reader gets the controller's commands.

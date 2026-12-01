@@ -1364,6 +1364,7 @@ mod per_run;
 mod pick;
 mod playback;
 mod positions;
+mod rebind;
 mod recording;
 mod recordings;
 mod registered;

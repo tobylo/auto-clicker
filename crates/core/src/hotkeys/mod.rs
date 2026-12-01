@@ -129,6 +129,13 @@ pub enum HotkeyEvent {
         operation: u64,
         result: Result<(), String>,
     },
+    /// The bindings of the proposal with this operation number are all
+    /// registered beside the reader's own (`refused` is `None`), or the
+    /// first the system refused, with its action: then none of them is.
+    Reserved {
+        operation: u64,
+        refused: Option<(Action, Unregistered)>,
+    },
 }
 
 /// Whether hotkeys can be read: from a keyboard, or from the desktop.
