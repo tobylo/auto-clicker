@@ -106,7 +106,11 @@ async fn a_save_is_written_only_once_the_reader_holds_its_hotkeys_beside_the_old
         // again, which would let go of the old set first.
         let taken = (commands(&s.d).await, one_reader(&s), s.d.view().hotkey);
         let bound = Hotkey::Bound(moved_bindings().toggle_clicking);
-        assert_eq!(taken, (vec![ReaderCommand::Commit(1)], true, bound));
+        let commit = ReaderCommand::Commit(Proposal {
+            operation: 1,
+            bindings: moved_bindings(),
+        });
+        assert_eq!(taken, (vec![commit], true, bound));
         // A save that leaves the hotkeys as they are asks nothing of it.
         let mut held = draft(moved);
         held.clicker.mode = ModeName::HoldButton;
@@ -185,8 +189,10 @@ async fn a_run_started_while_the_save_waits_keeps_its_settings() {
     local(async {
         let mut s = rebinding().await;
         let id = s.window.send(&s.d, moving()).await;
-        // The old set still works: its hotkey starts a run meanwhile.
+        // The old set still works: its hotkey starts a run meanwhile, which
+        // ends the save at once, before the reader answers.
         s.d.press_hotkey().await;
+        assert_eq!(s.window.answer_to(id), Some(Outcome::Busy));
         s.d.hotkey(reserved(1)).await;
         assert_eq!(s.window.answer_to(id), Some(Outcome::Busy));
         withdrawn(&s).await;
@@ -238,7 +244,7 @@ async fn a_quit_while_a_save_waits_drops_the_reader_and_writes_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn without_a_reader_a_save_is_written_and_the_reader_started_with_it() {
+async fn without_a_reader_a_save_starts_one_with_the_old_set_and_waits_for_it() {
     local(async {
         let shared = Shared::default();
         shared.with(|r| {
@@ -246,10 +252,39 @@ async fn without_a_reader_a_save_is_written_and_the_reader_started_with_it() {
             r.reader_ends_with = Some(HotkeyEvent::Status(HotkeyStatus::Available));
         });
         let mut s = setup_with(Some("version = 1\n"), shared).await;
-        assert_eq!(s.window.save(&s.d, draft(moved)).await, Outcome::Saved);
-        assert_eq!(on_the_file(&s.path).unwrap().hotkeys, moved_bindings());
+        // The first reader ended; the next one keeps running.
+        s.d.shared.with(|r| r.reader_ends_with = None);
+        let id = s.window.send(&s.d, moving()).await;
+        // Nothing is written before the new reader holds the new set too.
         let started = s.d.shared.with(|r| r.bindings.clone());
-        assert_eq!(started.last(), Some(&moved_bindings()));
+        let asked = (started, commands(&s.d).await, s.window.answer_to(id));
+        let old = vec![Bindings::default(), Bindings::default()];
+        assert_eq!(asked, (old, vec![proposed(1)], None));
+        assert!(untouched(&s.path));
+        s.d.hotkey(reserved(1)).await;
+        assert_eq!(s.window.answer_to(id), Some(Outcome::Saved));
+        assert_eq!(on_the_file(&s.path).unwrap().hotkeys, moved_bindings());
+        // It takes them in place of the old: not started a third time.
+        assert_eq!(s.d.shared.with(|r| r.bindings.len()), 2);
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_to_an_earlier_save_does_not_write_the_one_that_waits() {
+    local(async {
+        let s = rebinding().await;
+        let mut first = s.window;
+        first.send(&s.d, moving()).await;
+        let mut second = Window::open(&s.opener);
+        s.d.settle().await;
+        let id = second.send(&s.d, moving()).await;
+        // The first save's answer comes while the second waits.
+        s.d.hotkey(reserved(1)).await;
+        assert_eq!(second.answer_to(id), None);
+        assert!(untouched(&s.path));
+        s.d.hotkey(reserved(2)).await;
+        assert_eq!(second.answer_to(id), Some(Outcome::Saved));
     })
     .await;
 }

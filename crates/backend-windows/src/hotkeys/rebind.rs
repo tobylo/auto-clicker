@@ -13,13 +13,13 @@ use std::cell::Cell;
 
 use auto_clicker_core::controller::Proposal;
 use auto_clicker_core::hotkeys::{
-    Action, Binding, Bindings, HotkeyEvent, HotkeyStatus, Registered, Triggers, Unregistered,
-    Watching,
+    Action, Binding, Bindings, HotkeyEvent, HotkeyStatus, NotRegistered, Registered, Triggers,
+    Unregistered, Watching,
 };
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
 
-use super::{Active, RawKeyboard, Said, register_one, set_off_here, setting_off};
+use super::{Active, RawKeyboard, Said, combination, register_one, set_off_here, setting_off};
 
 /// The hotkey ids a program may use run from 0 to 0xBFFF; 0 is left out.
 const HOTKEY_IDS: i32 = 0xC000;
@@ -58,6 +58,19 @@ pub(super) struct Reserved {
 }
 
 impl Reserved {
+    /// Why `binding` cannot join: another of its bindings already holds its
+    /// combination (Ctrl+Enter beside Ctrl+keypad Enter), which Windows
+    /// would refuse as taken, though by this program.
+    fn sharing(&self, binding: Binding) -> Option<NotRegistered> {
+        let here = combination(binding)?;
+        self.ids
+            .iter()
+            .any(|&(_, action)| combination(self.bindings.binding(action)) == Some(here))
+            .then(|| {
+                NotRegistered::Failed("another hotkey here is on the same key".to_owned().into())
+            })
+    }
+
     /// The first refusal of a combination the active set does not bind.
     fn new_refusal(&self) -> Option<(Action, Unregistered)> {
         self.refused
@@ -145,6 +158,14 @@ fn reserve(hwnd: HWND, active: &Active, operation: u64, bindings: Bindings) -> R
         refused: Vec::new(),
     };
     for (action, binding) in bindings.actions() {
+        if let Some(why) = reserved.sharing(binding) {
+            let refused = Unregistered {
+                hotkey: binding,
+                why,
+            };
+            reserved.refused.push((action, refused, false));
+            continue;
+        }
         if let Some(id) = active.holding(binding) {
             reserved.ids.push((id, action));
             continue;
@@ -223,12 +244,14 @@ fn commit(
 }
 
 impl Active {
-    /// The id of the active set's registration of `binding`, if it holds
-    /// one.
+    /// The id of the active set's registration of `binding`'s combination,
+    /// if it holds one: under a binding of its own, or one Windows takes
+    /// for the same. Both are read on this thread's layout now.
     fn holding(&self, binding: Binding) -> Option<i32> {
+        let here = combination(binding)?;
         self.ids
             .iter()
-            .find(|&&(_, action)| self.bindings.binding(action) == binding)
+            .find(|&&(_, action)| combination(self.bindings.binding(action)) == Some(here))
             .map(|&(id, _)| id)
     }
 

@@ -3,6 +3,8 @@
 //! commit lets go of the old ones. Run in the WN01 VM's desktop, as the
 //! other registration tests are.
 
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_NULL;
+
 use super::*;
 
 /// `rare`'s clicking and recording swapped, and playback on F24: two
@@ -64,7 +66,7 @@ fn a_proposal_is_held_beside_the_old_set_and_only_a_commit_lets_go_of_it() {
     for binding in [rare().toggle_playback, swapped().toggle_playback] {
         assert!(!free(binding), "{binding}");
     }
-    reading.commit(1).unwrap();
+    reading.commit(proposal(1, swapped()).unwrap()).unwrap();
     assert_eq!(
         next(&received),
         HotkeyEvent::Triggers(Triggers::bound(&swapped(), |b| setting_off(b.key())))
@@ -169,16 +171,96 @@ fn a_withdrawal_whose_post_was_lost_is_caught_up_at_the_next_raw_event() {
     reading.propose(proposal(1, swapped())).unwrap();
     assert_eq!(next(&received), reserved(1));
     // The slot lets go of it, but no post tells the thread.
-    reading.remote.wanted(|wanted| {
-        if let Some(wish) = wanted.reader.as_mut() {
-            wish.proposal = None;
-        }
-    });
+    if let Some(wish) = reading.remote.wanted().reader.as_mut() {
+        wish.proposal = None;
+    }
     assert!(!free(f24));
     let _up = LetGo(&[F19]);
     keys(&[(F19, true), (F19, false)]).unwrap();
     freed(f24);
     assert!(!free(rare().toggle_playback), "the old set stays");
     drop(reading);
+    thread.quit_and_join(JOIN).unwrap();
+}
+
+#[test]
+#[ignore = "registers hotkeys, which needs a desktop: run in the WN01 VM through `vm run`"]
+fn a_withdrawal_whose_post_was_refused_is_caught_up_after_the_next_message() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let (thread, _) = started();
+    let (reading, received) = reading(&thread);
+    let f24 = swapped().toggle_playback;
+    reading.propose(proposal(1, swapped())).unwrap();
+    assert_eq!(next(&received), reserved(1));
+    // As a refused post leaves it: the slot lets go, nothing is on its
+    // way, and no raw input is read, since nothing is watched.
+    {
+        let mut wanted = reading.remote.wanted();
+        if let Some(wish) = wanted.reader.as_mut() {
+            wish.proposal = None;
+        }
+        wanted.missed = true;
+    }
+    assert!(!free(f24));
+    // Any message lets the thread catch up.
+    reading.remote.post(WM_NULL, 0, 0).unwrap();
+    freed(f24);
+    assert!(!free(rare().toggle_playback), "the old set stays");
+    drop(reading);
+    thread.quit_and_join(JOIN).unwrap();
+}
+
+#[test]
+#[ignore = "registers hotkeys, which needs a desktop: run in the WN01 VM through `vm run`"]
+fn a_binding_windows_takes_for_one_already_held_shares_its_registration() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let enter = binding("Ctrl+Alt+Shift+Enter");
+    let keypad_enter = binding("Ctrl+Alt+Shift+KPEnter");
+    let old = Bindings {
+        toggle_clicking: enter,
+        ..rare()
+    };
+    let (thread, _) = started();
+    let (sink, received) = sink();
+    let reading = thread.remote().read_hotkeys(old, own(), sink).unwrap();
+    next(&received);
+    assert_eq!(
+        next(&received),
+        HotkeyEvent::Status(HotkeyStatus::Available)
+    );
+    // Keypad Enter is Enter to Windows: two of one set cannot both hold it.
+    let both = Bindings {
+        toggle_recording: keypad_enter,
+        ..old
+    };
+    reading.propose(proposal(1, both)).unwrap();
+    let shared = Unregistered {
+        hotkey: keypad_enter,
+        why: NotRegistered::Failed("another hotkey here is on the same key".to_owned().into()),
+    };
+    assert_eq!(
+        next(&received),
+        HotkeyEvent::Reserved {
+            operation: 1,
+            refused: Some((Action::ToggleRecording, shared)),
+        }
+    );
+    // In place of Enter it takes Enter's registration, not refused as
+    // taken by this program.
+    let moved = Bindings {
+        toggle_clicking: keypad_enter,
+        ..rare()
+    };
+    reading.propose(proposal(2, moved)).unwrap();
+    assert_eq!(next(&received), reserved(2));
+    reading.commit(proposal(2, moved).unwrap()).unwrap();
+    next(&received);
+    assert_eq!(
+        next(&received),
+        HotkeyEvent::Status(HotkeyStatus::Available)
+    );
+    assert!(!free(enter), "the one registration stays");
+    drop(reading);
+    freed(enter);
     thread.quit_and_join(JOIN).unwrap();
 }

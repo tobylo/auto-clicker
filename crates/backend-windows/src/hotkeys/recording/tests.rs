@@ -872,11 +872,9 @@ fn a_recording_that_ended_without_its_post_stops_reading_at_the_next_event() {
     let reading = Reading::start(false, Some(6));
     reads(2);
     // The end, as a post that never arrived leaves it.
-    reading.thread.remote().wanted(|wanted| {
-        if let Some(wish) = wanted.reader.as_mut() {
-            wish.recording = None;
-        }
-    });
+    if let Some(wish) = reading.thread.remote().wanted().reader.as_mut() {
+        wish.recording = None;
+    }
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(super::super::tests::raw_registrations(), 2);
     send(&f24_tap(By::Another));
@@ -895,11 +893,9 @@ fn a_recording_that_ended_without_its_post_stops_reading_at_the_next_event() {
         .unwrap();
     reads(1);
     let record = Arc::clone(&reading.record);
-    reading.thread.remote().wanted(|wanted| {
-        if let Some(wish) = wanted.reader.as_mut() {
-            wish.recording = Some((8, record));
-        }
-    });
+    if let Some(wish) = reading.thread.remote().wanted().reader.as_mut() {
+        wish.recording = Some((8, record));
+    }
     send(&f24_tap(By::Another));
     let after = arrived(&reading.got, Duration::from_millis(300));
     assert!(
@@ -914,10 +910,7 @@ fn a_recording_that_ended_without_its_post_stops_reading_at_the_next_event() {
     reads(2);
     // The reader gone, its post lost: the next event ends it, keyboard
     // and all.
-    reading
-        .thread
-        .remote()
-        .wanted(|wanted| wanted.reader = None);
+    reading.thread.remote().wanted().reader = None;
     send(&f24_tap(By::Another));
     reads(0);
     reading.end();

@@ -49,9 +49,10 @@ pub enum ReaderCommand {
     /// let go of what the last proposal registered. Sent only where the
     /// platform rebinds in place ([`super::Platform::rebinds_in_place`]).
     Propose(Option<Proposal>),
-    /// Take the bindings of the proposal `operation` in place of the
-    /// reader's own, and let go of the old ones it no longer binds.
-    Commit(u64),
+    /// Take these bindings, which the proposal of the same number holds,
+    /// in place of the reader's own, and let go of the old ones it no
+    /// longer binds. They are taken even where the proposal is not held.
+    Commit(Proposal),
 }
 
 /// Bindings a save would bind, for the reader to register beside its own

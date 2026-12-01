@@ -605,6 +605,7 @@ impl<P: Platform> Controller<P> {
         self.start_reader();
         loop {
             self.relist_when_due();
+            self.end_save_unless_idle();
             self.tell_reader();
             self.publish();
             let wake = self.next_wake().await;

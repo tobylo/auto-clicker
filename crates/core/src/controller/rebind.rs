@@ -29,9 +29,7 @@ impl<P: Platform> Controller<P> {
     }
 
     /// Asks the reader to register `config`'s hotkeys beside its own, for
-    /// request `id`, whose answer comes when the reader's does. Without a
-    /// reader nothing is registered, and the save is written as where the
-    /// platform does not rebind in place.
+    /// request `id`, whose answer comes when the reader's does.
     pub(super) fn propose(&mut self, id: u64, config: Config, replace: bool) -> Option<Outcome> {
         let Some(deadline) = Instant::now().checked_add(SAVE_TIME) else {
             return Some(Outcome::Busy);
@@ -42,7 +40,12 @@ impl<P: Platform> Controller<P> {
             bindings: config.hotkeys,
         };
         if !self.hotkeys.command(ReaderCommand::Propose(Some(proposal))) {
-            return Some(self.write_and_use(config, replace));
+            // A reader that ended holds nothing, and would check nothing: one
+            // started now registers the old set, then the proposal. Should
+            // it not take the proposal, the save ends at its deadline,
+            // unwritten.
+            self.restart_reader();
+            self.hotkeys.command(ReaderCommand::Propose(Some(proposal)));
         }
         let saving = Saving {
             operation,
@@ -77,12 +80,6 @@ impl<P: Platform> Controller<P> {
             config,
             replace,
         } = saving;
-        // A run, or its start, came while the save waited (the tray, a
-        // hotkey of the old set): it keeps the settings it started with.
-        if !self.idle() {
-            self.withdraw();
-            return Outcome::Busy;
-        }
         if let Some((action, refused)) = refused {
             self.withdraw();
             let reason = Reason::NotRegistered(refused);
@@ -92,7 +89,11 @@ impl<P: Platform> Controller<P> {
             Ok(outcome) => {
                 // A reader that went meanwhile holds nothing: the next one
                 // starts with what was saved.
-                let held = self.hotkeys.command(ReaderCommand::Commit(operation));
+                let proposal = Proposal {
+                    operation,
+                    bindings: config.hotkeys,
+                };
+                let held = self.hotkeys.command(ReaderCommand::Commit(proposal));
                 self.use_saved(config, held);
                 outcome
             }
@@ -100,6 +101,17 @@ impl<P: Platform> Controller<P> {
                 self.withdraw();
                 outcome
             }
+        }
+    }
+
+    /// A run, its start or a recording that came while a save waits (the
+    /// tray, a hotkey of the old set) ends the save: it keeps the settings
+    /// it started with, and the proposal is let go of before a run is first
+    /// polled, so the run never presses a key the proposal holds. Called
+    /// before each wait, the one place every way out of idle passes.
+    pub(super) fn end_save_unless_idle(&mut self) {
+        if !self.idle() {
+            self.end_save(Outcome::Busy);
         }
     }
 

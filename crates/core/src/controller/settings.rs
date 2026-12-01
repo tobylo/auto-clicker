@@ -203,7 +203,7 @@ impl<P: Platform> Controller<P> {
 
     /// Writes `config` and takes it into use, the hotkeys by starting the
     /// reader again; or says why not.
-    pub(super) fn write_and_use(&mut self, config: Config, replace: bool) -> Outcome {
+    fn write_and_use(&mut self, config: Config, replace: bool) -> Outcome {
         match self.write(&config, replace) {
             Ok(outcome) => {
                 self.use_saved(config, false);

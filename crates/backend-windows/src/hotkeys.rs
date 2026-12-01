@@ -25,7 +25,7 @@ use std::cell::{Cell, RefCell};
 use std::io;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use auto_clicker_core::controller::Proposal;
@@ -75,6 +75,9 @@ static READERS: AtomicU64 = AtomicU64::new(0);
 #[derive(Default)]
 pub(crate) struct Wanted {
     reader: Option<Wish>,
+    /// A change whose post Windows refused: no post is on its way for it,
+    /// so the message loop catches up after its next message ([`Remote::hotkeys_owed`]).
+    missed: bool,
 }
 
 /// Where a reader's events go: to the controller, or a test.
@@ -116,7 +119,11 @@ impl Remote {
         send: Sink,
     ) -> io::Result<HotkeyReading> {
         let id = READERS.fetch_add(1, Ordering::Relaxed);
-        self.wanted(|wanted| {
+        let reading = HotkeyReading {
+            remote: self.clone(),
+            id,
+        };
+        self.want(|wanted| {
             wanted.reader = Some(Wish {
                 id,
                 bindings,
@@ -126,22 +133,39 @@ impl Remote {
                 recording: None,
                 proposal: None,
             });
-        });
-        let reading = HotkeyReading {
-            remote: self.clone(),
-            id,
-        };
-        self.post(WM_HOTKEYS_CHANGED, 0, 0)?;
+        })?;
         Ok(reading)
     }
 
-    fn wanted(&self, change: impl FnOnce(&mut Wanted)) {
-        change(
-            &mut self
-                .hotkeys()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+    /// Changes what the runtime wants of the thread, and posts to wake it.
+    /// A post Windows refused (its queue is full) is caught up after the
+    /// thread's next message, so the change is never left waiting for
+    /// another; only a window that is gone takes nothing.
+    ///
+    /// # Errors
+    /// Either refusal, as the post's.
+    fn want(&self, change: impl FnOnce(&mut Wanted)) -> io::Result<()> {
+        change(&mut self.wanted());
+        let posted = self.post(WM_HOTKEYS_CHANGED, 0, 0);
+        if posted
+            .as_ref()
+            .is_err_and(|err| err.kind() != io::ErrorKind::NotConnected)
+        {
+            self.wanted().missed = true;
+        }
+        posted
+    }
+
+    fn wanted(&self) -> MutexGuard<'_, Wanted> {
+        self.hotkeys()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the message loop owes the hotkeys between messages
+    /// ([`crate::message_thread`]): a change whose post Windows refused.
+    pub(crate) fn hotkeys_owed(&self) -> Option<u32> {
+        self.wanted().missed.then_some(WM_HOTKEYS_CHANGED)
     }
 }
 
@@ -149,31 +173,30 @@ impl HotkeyReading {
     /// The controller now wants the keyboard read for `watching`.
     ///
     /// # Errors
-    /// The window is gone, or Windows refused the post; the next post
-    /// brings the thread up to date.
+    /// The window is gone, or Windows refused the post, which the thread
+    /// catches up after its next message ([`Remote::want`]).
     pub fn watch(&self, watching: Watching) -> io::Result<()> {
-        self.remote.wanted(|wanted| {
+        self.change(|wish| wish.watching = watching)
+    }
+
+    /// Changes this reader's wish, unless another reader took over.
+    fn change(&self, change: impl FnOnce(&mut Wish)) -> io::Result<()> {
+        self.remote.want(|wanted| {
             if let Some(wish) = wanted.reader.as_mut().filter(|wish| wish.id == self.id) {
-                wish.watching = watching;
+                change(wish);
             }
-        });
-        self.remote.post(WM_HOTKEYS_CHANGED, 0, 0)
+        })
     }
 
     /// The recording with this id runs now, and what raw input says goes
     /// to `sink`; or, with `None`, no recording runs.
     ///
     /// # Errors
-    /// The window is gone, or Windows refused the post. A recording asked
-    /// for then never starts reading; one that ended stops reading at the
-    /// next raw event, which checks.
+    /// The window is gone, or Windows refused the post, which the thread
+    /// catches up after its next message; a recording that ended stops
+    /// reading at the next raw event before that, which checks.
     pub fn record(&self, recording: Option<(u64, RecordSink)>) -> io::Result<()> {
-        self.remote.wanted(|wanted| {
-            if let Some(wish) = wanted.reader.as_mut().filter(|wish| wish.id == self.id) {
-                wish.recording = recording;
-            }
-        });
-        self.remote.post(WM_HOTKEYS_CHANGED, 0, 0)
+        self.change(|wish| wish.recording = recording)
     }
 
     /// Registers `proposal`'s bindings beside these, which keep working,
@@ -181,40 +204,36 @@ impl HotkeyReading {
     /// with `None`, lets go of what the last proposal registered.
     ///
     /// # Errors
-    /// The window is gone, or Windows refused the post. A proposal then
-    /// goes unanswered; one let go of is let go of at the next raw event.
+    /// The window is gone, or Windows refused the post, which the thread
+    /// catches up after its next message.
     pub fn propose(&self, proposal: Option<Proposal>) -> io::Result<()> {
-        self.remote.wanted(|wanted| {
-            if let Some(wish) = wanted.reader.as_mut().filter(|wish| wish.id == self.id) {
-                wish.proposal = proposal;
-            }
-        });
-        self.remote.post(WM_HOTKEYS_CHANGED, 0, 0)
+        self.change(|wish| wish.proposal = proposal)
     }
 
-    /// Takes the bindings of proposal `operation`, if it is the one named,
-    /// in place of these: the old ones no longer bound go, and the triggers
-    /// and what Windows refused come as from a new registration.
+    /// Takes `proposal`'s bindings in place of these, from the reservation
+    /// that holds them: the old ones no longer bound go, and the triggers
+    /// and what Windows refused come as from a new registration. Bindings
+    /// no reservation holds are registered then.
     ///
     /// # Errors
-    /// The window is gone, or Windows refused the post: the old bindings
-    /// stay registered until the next post.
-    pub fn commit(&self, operation: u64) -> io::Result<()> {
-        self.remote.wanted(|wanted| {
-            if let Some(wish) = wanted.reader.as_mut().filter(|wish| wish.id == self.id)
-                && let Some(proposal) = wish.proposal.take_if(|p| p.operation == operation)
-            {
-                wish.bindings = proposal.bindings;
+    /// The window is gone, or Windows refused the post, which the thread
+    /// catches up after its next message.
+    pub fn commit(&self, proposal: Proposal) -> io::Result<()> {
+        self.change(|wish| {
+            wish.bindings = proposal.bindings;
+            if wish.proposal.map(|held| held.operation) == Some(proposal.operation) {
+                wish.proposal = None;
             }
-        });
-        self.remote.post(WM_HOTKEYS_CHANGED, 0, 0)
+        })
     }
 }
 
 impl Drop for HotkeyReading {
     /// Unregisters the hotkeys, unless another reader took over already.
     fn drop(&mut self) {
-        self.remote.wanted(|wanted| {
+        // A window that is gone took the hotkeys with it; a full queue is
+        // caught up after the thread's next message.
+        let _ = self.remote.want(|wanted| {
             if wanted
                 .reader
                 .as_ref()
@@ -223,9 +242,6 @@ impl Drop for HotkeyReading {
                 wanted.reader = None;
             }
         });
-        // A window that is gone took the hotkeys with it; a full queue is
-        // caught up by the next post, or by the window's end.
-        let _ = self.remote.post(WM_HOTKEYS_CHANGED, 0, 0);
     }
 }
 
@@ -420,12 +436,11 @@ fn changed(hwnd: HWND, remote: &Remote) {
 fn catch_up(hwnd: HWND, remote: &Remote) -> Vec<Sent> {
     // Copied out, so registering and logging never hold up a runtime that
     // takes the slot.
-    let wish = remote
-        .hotkeys()
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .reader
-        .clone();
+    let wish = {
+        let mut wanted = remote.wanted();
+        wanted.missed = false;
+        wanted.reader.clone()
+    };
     let current = ACTIVE.with_borrow(|active| active.as_ref().map(|active| active.id));
     if current != wish.as_ref().map(|wish| wish.id) {
         end(hwnd);
@@ -1041,19 +1056,15 @@ fn register_one(hwnd: HWND, id: i32, binding: Binding) -> Result<(), NotRegister
     if let Some(why) = not_yet(binding) {
         return Err(why);
     }
-    let Some(vk) = virtual_key(binding.key()) else {
+    let Some((modifiers, vk)) = combination(binding) else {
         return Err(NotRegistered::Failed(
             "its key has no virtual key on this keyboard layout"
                 .to_owned()
                 .into(),
         ));
     };
-    let modifiers = binding
-        .modifiers()
-        .iter()
-        .fold(MOD_NOREPEAT, |all, modifier| all | modifier_flag(modifier));
     // SAFETY: `hwnd` is this thread's live window; no pointers.
-    if unsafe { RegisterHotKey(hwnd, id, modifiers, u32::from(vk)) } != 0 {
+    if unsafe { RegisterHotKey(hwnd, id, modifiers, vk) } != 0 {
         return Ok(());
     }
     let err = io::Error::last_os_error();
@@ -1063,6 +1074,19 @@ fn register_one(hwnd: HWND, id: i32, binding: Binding) -> Result<(), NotRegister
     } else {
         Err(NotRegistered::Failed(err.to_string().into()))
     }
+}
+
+/// What `binding` registers with Windows on this thread's layout: its
+/// modifiers and virtual key. Two bindings with one combination (Enter and
+/// keypad Enter) are one hotkey to Windows. `None` for a key without a
+/// virtual key.
+fn combination(binding: Binding) -> Option<(u32, u32)> {
+    let vk = virtual_key(binding.key())?;
+    let modifiers = binding
+        .modifiers()
+        .iter()
+        .fold(MOD_NOREPEAT, |all, modifier| all | modifier_flag(modifier));
+    Some((modifiers, u32::from(vk)))
 }
 
 fn modifier_flag(modifier: Modifier) -> u32 {

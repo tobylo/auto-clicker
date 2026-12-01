@@ -137,7 +137,7 @@ impl Platform for Windows {
                 tokio::select! {
                     // `said` is held here, so the channel never closes.
                     Some(said) = heard.recv() => pass(said, &feed, &send),
-                    command = commands.next() => command_thread(&hotkeys, command, &send),
+                    command = commands.next() => command_thread(&hotkeys, command),
                     () = feed.changed() => follow(&hotkeys, &feed, &record, &send),
                 }
             }
@@ -216,29 +216,17 @@ fn sinks(said: &mpsc::UnboundedSender<Said>, started: Instant) -> (Sink, RecordS
     (sink, record)
 }
 
-/// Hands the thread what the controller asked of the reader. A watch or a
-/// proposal that could not be posted is caught up by the next post, or
-/// ends with the window; an unanswered proposal, at the save's deadline.
-/// A commit that could not be posted leaves the old hotkeys registered
-/// while the controller takes the new ones: the hotkeys say so.
-fn command_thread(hotkeys: &HotkeyReading, command: ReaderCommand, send: &HotkeySender) {
-    match command {
-        ReaderCommand::Watch(watching) => {
-            let _ = hotkeys.watch(watching);
-        }
-        ReaderCommand::Propose(proposal) => {
-            let _ = hotkeys.propose(proposal);
-        }
-        ReaderCommand::Commit(operation) => {
-            if let Err(err) = hotkeys.commit(operation) {
-                let why = format!("the message thread refused the new hotkeys: {err}");
-                let why = Unavailable::ReadFailed(why.into());
-                send.send(HotkeyEvent::Status(HotkeyStatus::Unavailable(why)));
-            }
-        }
+/// Hands the thread what the controller asked of the reader. One whose
+/// post Windows refused is caught up after the thread's next message, and
+/// one the window is gone for goes with the daemon, which ends with it.
+fn command_thread(hotkeys: &HotkeyReading, command: ReaderCommand) {
+    let _ = match command {
+        ReaderCommand::Watch(watching) => hotkeys.watch(watching),
+        ReaderCommand::Propose(proposal) => hotkeys.propose(proposal),
+        ReaderCommand::Commit(proposal) => hotkeys.commit(proposal),
         // The desktop's settings are Linux's.
-        ReaderCommand::ConfigureShortcuts { .. } => {}
-    }
+        ReaderCommand::ConfigureShortcuts { .. } => Ok(()),
+    };
 }
 
 /// Tells the thread which recording runs now, if any, by the count of
