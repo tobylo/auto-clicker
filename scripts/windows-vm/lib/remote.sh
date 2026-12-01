@@ -64,11 +64,15 @@ wait_runners() {
 }
 
 # Hands a command to a runner queue in the desktop and returns its exit code.
+# run-job.ps1 ends every run with an exit of its own; when it cannot (its
+# parameters are refused, or it throws past its own handler),
+# $LASTEXITCODE still holds what an earlier command left, so that case
+# exits 127 here.
 run_job() {
     local keys="$1" queue="$2" seconds="$3" workdir="$4" command="$5" encoded
     encoded="$(printf '%s' "$command" | base64 -w0)"
     vm_ssh $((seconds + 120)) "$keys" \
-        "${REMOTE_PREFIX:-}${RUN_JOB_PREFIX:-}C:\\wn01\\run-job.ps1 -CommandBase64 $encoded -TimeoutSeconds $seconds -Queue $queue -WorkDir '$workdir'; exit \$LASTEXITCODE"
+        "${REMOTE_PREFIX:-}${RUN_JOB_PREFIX:-}try { & C:\\wn01\\run-job.ps1 -CommandBase64 $encoded -TimeoutSeconds $seconds -Queue $queue -WorkDir '$workdir'; exit \$LASTEXITCODE } catch { [Console]::Error.WriteLine(\"run-job.ps1 failed: \$_\"); exit 127 }"
 }
 
 # How long `ssh` and `push` may take: WN01_SSH_TIMEOUT, default an hour.
