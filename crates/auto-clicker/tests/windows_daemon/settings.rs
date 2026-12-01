@@ -305,7 +305,9 @@ fn a_rebound_hotkey_works_at_once_and_a_taken_one_refuses_the_save() {
     let before = config_text(&home);
     let asked = Instant::now();
     save(window);
-    sleep(Duration::from_secs(1));
+    // The daemon answers a save in milliseconds; the window's answer is not
+    // readable from here, so this pause stands for it.
+    sleep(Duration::from_secs(2));
     assert_eq!(config_text(&home), before, "a refused save wrote");
     assert!(
         desktop::HeldHotkey::taken(VK_F7),
