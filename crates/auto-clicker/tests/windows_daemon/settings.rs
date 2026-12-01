@@ -269,7 +269,7 @@ fn save(window: desktop::Window) {
 fn config_text(home: &Home) -> String {
     let path = home.0.join(r"roaming\auto-clicker\config.toml");
     std::fs::read_to_string(path)
-        .unwrap_or_default()
+        .expect("the config file reads")
         .to_lowercase()
 }
 
@@ -303,22 +303,29 @@ fn a_rebound_hotkey_works_at_once_and_a_taken_one_refuses_the_save() {
     capture(window, RECORDING_ROW, F10);
     let held = desktop::HeldHotkey::hold(VK_F10).unwrap();
     let before = config_text(&home);
+    let asked = Instant::now();
     save(window);
-    sleep(Duration::from_secs(2));
+    sleep(Duration::from_secs(1));
     assert_eq!(config_text(&home), before, "a refused save wrote");
     assert!(
         desktop::HeldHotkey::taken(VK_F7),
         "the old recording hotkey"
     );
-    holds_by(F9);
-    // Let go by the other program, the same save goes through: the first
-    // was answered, or the window would not ask again.
+    // Let go by the other program, the same save goes through at once:
+    // the first was answered. One still waiting would hold the window
+    // until its deadline (5 s), and no run is started meanwhile, which
+    // would end it.
     drop(held);
     save_until(&home, window, &["toggle_recording = \"ctrl+shift+f10\""]);
+    assert!(
+        asked.elapsed() < Duration::from_secs(4),
+        "the refused save was not answered at once"
+    );
     wait_for("F7 let go", || {
         (!desktop::HeldHotkey::taken(VK_F7)).then_some(())
     });
     assert!(desktop::HeldHotkey::taken(VK_F10));
+    holds_by(F9);
     drop(home);
 }
 
