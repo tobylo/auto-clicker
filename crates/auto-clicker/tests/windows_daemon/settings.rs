@@ -382,7 +382,8 @@ fn a_point_picked_on_the_screen_is_where_the_clicks_land() {
         near.then_some(at)
     });
     println!("picked {picked:?}, clicked at {landed:?}");
-    choose(icon, None, label("Stop clicking"));
+    // By its hotkey: the run's clicks would close the tray's menu.
+    press(&[CTRL, SHIFT, F6]);
     drop(target);
     drop(home);
 }
