@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::hotkeys::Binding;
+use crate::hotkeys::{Binding, Unregistered};
 use crate::message::Quoted;
 use crate::playback::Speed;
 
@@ -37,6 +37,9 @@ pub enum Reason {
     Binding(Quoted),
     /// The desktop chooses the hotkeys, in its own settings.
     DesktopChooses,
+    /// The system refused to register the hotkey, so the save would leave
+    /// it dead.
+    NotRegistered(Unregistered),
 }
 
 impl Reason {
@@ -90,6 +93,7 @@ impl fmt::Display for Reason {
             Reason::DesktopChooses => f.write_str(
                 "the desktop delivers the hotkeys: change them in System Settings, under Shortcuts",
             ),
+            Reason::NotRegistered(refused) => refused.fmt(f),
         }
     }
 }

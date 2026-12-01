@@ -137,13 +137,7 @@ impl Platform for Windows {
                 tokio::select! {
                     // `said` is held here, so the channel never closes.
                     Some(said) = heard.recv() => pass(said, &feed, &send),
-                    command = commands.next() => {
-                        if let ReaderCommand::Watch(watching) = command {
-                            // One that could not be posted is caught up by
-                            // the next, or ends with the window.
-                            let _ = hotkeys.watch(watching);
-                        }
-                    }
+                    command = commands.next() => command_thread(&hotkeys, command),
                     () = feed.changed() => follow(&hotkeys, &feed, &record, &send),
                 }
             }
@@ -220,6 +214,19 @@ fn sinks(said: &mpsc::UnboundedSender<Said>, started: Instant) -> (Sink, RecordS
         });
     });
     (sink, record)
+}
+
+/// Hands the thread what the controller asked of the reader. One whose
+/// post Windows refused is caught up after the thread's next message, and
+/// one the window is gone for goes with the daemon, which ends with it.
+fn command_thread(hotkeys: &HotkeyReading, command: ReaderCommand) {
+    let _ = match command {
+        ReaderCommand::Watch(watching) => hotkeys.watch(watching),
+        ReaderCommand::Propose(proposal) => hotkeys.propose(proposal),
+        ReaderCommand::Commit(proposal) => hotkeys.commit(proposal),
+        // The desktop's settings are Linux's.
+        ReaderCommand::ConfigureShortcuts { .. } => Ok(()),
+    };
 }
 
 /// Tells the thread which recording runs now, if any, by the count of

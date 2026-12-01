@@ -23,8 +23,11 @@ pub enum Failure {
     Desktop(Quoted),
     /// The desktop did not open its settings in time.
     NotOpened,
-    /// Hotkeys stopped working while the desktop's settings were asked for.
+    /// Hotkeys stopped working while the desktop's settings were asked for,
+    /// or while a save waited for its hotkeys to be registered.
     Hotkeys(Unavailable),
+    /// The new hotkeys were not registered in time, so nothing was saved.
+    NotRegisteredInTime,
 }
 
 impl fmt::Display for Failure {
@@ -38,6 +41,9 @@ impl fmt::Display for Failure {
             Failure::Desktop(why) => why.fmt(f),
             Failure::NotOpened => f.write_str("the desktop did not open its settings"),
             Failure::Hotkeys(why) => why.fmt(f),
+            Failure::NotRegisteredInTime => {
+                f.write_str("the new hotkeys were not registered in time; nothing was saved")
+            }
         }
     }
 }

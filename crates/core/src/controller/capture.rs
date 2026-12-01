@@ -13,6 +13,7 @@ use tokio::time::Instant;
 
 use super::hotkeys::{HotkeySource, ReaderCommand};
 use super::{Controller, InputReader, Message, Platform};
+use crate::config::Config;
 use crate::hotkeys::{Capture, Captured, HotkeyStatus};
 use crate::message::{Failure, Quoted, Unavailability};
 use crate::window::{Answer, CAPTURE_TIME, CaptureEnd, MAX_TOKEN, Outcome, Pressed};
@@ -24,19 +25,29 @@ const CONFIGURE_TIME: std::time::Duration = std::time::Duration::from_secs(60);
 /// A request the window waits on.
 pub(super) struct Pending {
     /// The request it answers.
-    id: u64,
+    pub(super) id: u64,
     /// When it ends without an answer of its own.
     deadline: Instant,
-    kind: Kind,
+    pub(super) kind: Kind,
 }
 
-#[derive(Clone, Copy)]
-enum Kind {
+pub(super) enum Kind {
     Capture(Capture),
     /// The desktop's settings, asked of the reader as this operation: its
     /// answer carries the number, so an answer to an earlier one, asked
     /// for a window since gone, is not taken for it.
     Configure(u64),
+    /// A save whose hotkeys the reader registers beside its own first.
+    Save(Box<Saving>),
+}
+
+/// A save waiting for the reader to register its hotkeys.
+pub(super) struct Saving {
+    /// The proposal asked of the reader: its answer carries the number.
+    pub(super) operation: u64,
+    pub(super) config: Config,
+    /// Whether the user agreed to replace a file changed on disk.
+    pub(super) replace: bool,
 }
 
 impl Pending {
@@ -48,7 +59,16 @@ impl Pending {
     pub(super) fn capture(&self) -> Option<Capture> {
         match self.kind {
             Kind::Capture(capture) => Some(capture),
-            Kind::Configure(_) => None,
+            Kind::Configure(_) | Kind::Save(_) => None,
+        }
+    }
+
+    /// A save for request `id` waiting until `deadline` for the reader.
+    pub(super) fn save(id: u64, deadline: Instant, saving: Saving) -> Pending {
+        Pending {
+            id,
+            deadline,
+            kind: Kind::Save(Box::new(saving)),
         }
     }
 }
@@ -199,8 +219,11 @@ impl<P: Platform> Controller<P> {
         let HotkeyStatus::Unavailable(why) = status else {
             return;
         };
-        let operation = match self.settings.pending.as_ref().map(|p| p.kind) {
-            Some(Kind::Configure(operation)) => operation,
+        let operation = match self.settings.pending.as_ref().map(|p| &p.kind) {
+            Some(Kind::Configure(operation)) => *operation,
+            Some(Kind::Save(_)) => {
+                return self.end_save(Outcome::Failed(Failure::Hotkeys(why.clone())));
+            }
             _ => {
                 let why = Unavailability::Hotkeys(why.clone());
                 return self.end_capture(Outcome::Unavailable(why));
@@ -223,6 +246,7 @@ impl<P: Platform> Controller<P> {
             Kind::Configure(operation) => {
                 self.answer_configure(operation, Err(Failure::NotOpened));
             }
+            Kind::Save(_) => self.end_save(Outcome::Failed(Failure::NotRegisteredInTime)),
         }
     }
 
@@ -240,10 +264,11 @@ impl<P: Platform> Controller<P> {
     /// desktop's settings stay open, but nobody waits for them.
     pub(super) fn end_pending(&mut self) {
         self.end_capture(Outcome::CaptureEnded(CaptureEnd::Interrupted));
+        self.end_save(Outcome::Busy);
         self.settings.pending = None;
     }
 
-    fn answer(&mut self, id: u64, outcome: Outcome) {
+    pub(super) fn answer(&mut self, id: u64, outcome: Outcome) {
         self.settings.answer = Some(Answer { id, outcome });
     }
 

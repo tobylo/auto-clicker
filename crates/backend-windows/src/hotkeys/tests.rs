@@ -11,15 +11,18 @@
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
 use windows_sys::Win32::UI::Input::{GetRegisteredRawInputDevices, RAWINPUTDEVICE};
 
 use super::*;
 use crate::message_thread::tests::{ARRIVAL, JOIN, started};
 
+mod rebinding;
+
 /// One test at a time: what they register is shared.
 pub(super) static TURN: Mutex<()> = Mutex::new(());
 
-fn binding(text: &str) -> Binding {
+pub(super) fn binding(text: &str) -> Binding {
     Binding::parse(text).unwrap()
 }
 
@@ -47,7 +50,7 @@ pub(super) fn sink() -> (Sink, mpsc::Receiver<HotkeyEvent>) {
     (sink, received)
 }
 
-fn next(received: &mpsc::Receiver<HotkeyEvent>) -> HotkeyEvent {
+pub(super) fn next(received: &mpsc::Receiver<HotkeyEvent>) -> HotkeyEvent {
     received.recv_timeout(ARRIVAL).unwrap()
 }
 
@@ -73,7 +76,7 @@ pub(super) fn reads(count: u32) {
 /// Whether `binding` is free: this thread can register it, and does not
 /// keep it.
 #[allow(unsafe_code)]
-fn free(binding: Binding) -> bool {
+pub(super) fn free(binding: Binding) -> bool {
     let vk = virtual_key(binding.key()).unwrap();
     let modifiers = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
     // SAFETY: a thread hotkey (no window), removed again at once.
@@ -222,7 +225,7 @@ fn a_hotkey_is_set_off_by_every_key_windows_gives_its_virtual_key() {
 
 /// Lets go of these keys (by scan code) when dropped, so a test that fails
 /// leaves nothing down.
-struct LetGo<'a>(&'a [u16]);
+pub(super) struct LetGo<'a>(&'a [u16]);
 
 impl Drop for LetGo<'_> {
     fn drop(&mut self) {
@@ -342,19 +345,23 @@ fn a_hotkey_on_a_key_raw_input_reports_otherwise_is_not_registered_yet() {
 }
 
 #[test]
-fn a_replacement_reader_takes_hotkey_ids_of_its_own() {
-    let first: Vec<i32> = (0..3).map(|index| hotkey_id(7, index)).collect();
-    let next: Vec<i32> = (0..3).map(|index| hotkey_id(8, index)).collect();
+fn each_registration_takes_an_id_of_its_own_and_never_a_live_one() {
+    // Ids a replaced reader used are not given again soon, so a hotkey
+    // still queued for it matches none of its replacement's.
+    let first: Vec<i32> = (0..3).map(|_| rebind::next_id(&[])).collect();
+    let next: Vec<i32> = (0..3).map(|_| rebind::next_id(&[])).collect();
     assert!(
         first.iter().all(|id| !next.contains(id)),
         "{first:?} {next:?}"
     );
-    for reader in [0, 1, u64::MAX] {
-        for index in 0..3 {
-            let id = hotkey_id(reader, index);
-            assert!((1..0xC000).contains(&id), "{reader} {index}: {id}");
-        }
-    }
+    // One still registered is passed over.
+    let after = next[2] + 1;
+    assert_eq!(rebind::next_id(&[after]), after + 1);
+    // They come round within what Windows allows a program, 1 to 0xBFFF.
+    rebind::NEXT_ID.set(0xBFFF);
+    assert_eq!(rebind::next_id(&[]), 0xBFFF);
+    assert_eq!(rebind::next_id(&[]), 1);
+    assert_eq!(rebind::next_id(&[2]), 3);
 }
 
 #[test]

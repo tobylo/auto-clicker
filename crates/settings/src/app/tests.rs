@@ -6,7 +6,7 @@ use std::rc::Rc;
 use auto_clicker_core::config::Reason;
 use auto_clicker_core::controller::{Blocked, NoRecording};
 use auto_clicker_core::hotkeys::Refusal;
-use auto_clicker_core::hotkeys::{Binding, NotRegistered, Unavailable, Unregistered};
+use auto_clicker_core::hotkeys::{Action, Binding, NotRegistered, Unavailable, Unregistered};
 use auto_clicker_core::locale::Language;
 use auto_clicker_core::message::{
     ChangeFailure, ConfigProblem, Failure, Hindrance, InputFailure, NoOnScreen, NoPointer,
@@ -156,6 +156,20 @@ fn refusals_and_failures(said: &Said<'_>) {
     assert_eq!(
         note(Note::Refused(Field::Speed, Reason::Speed)),
         "Hastighet: måste vara från 0,25 till 4"
+    );
+    // A save whose hotkey Windows refused, or that it did not answer.
+    let taken = Reason::NotRegistered(Unregistered {
+        hotkey: Binding::parse("Ctrl+F9").unwrap(),
+        why: NotRegistered::Taken,
+    });
+    assert_eq!(
+        note(Note::Refused(Field::Hotkey(Action::ToggleRecording), taken)),
+        "Börja eller sluta spela in: snabbtangenten Ctrl+F9 fungerar inte: ett annat program \
+         använder den"
+    );
+    assert_eq!(
+        note(Note::Failed(Failure::NotRegisteredInTime)),
+        "Inte sparat: de nya snabbtangenterna registrerades inte i tid; inget sparades"
     );
 }
 
