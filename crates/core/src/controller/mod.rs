@@ -227,10 +227,11 @@ pub trait Platform {
     /// save writes them, and takes them in place of its own after
     /// ([`ReaderCommand::Propose`]): where the system refuses a combination
     /// another program holds (Windows: M5 brief decision 9), so a refused
-    /// one refuses the save and the old ones keep working. The default
-    /// starts the reader again with what was saved.
+    /// one refuses the save and the old ones keep working. A reader of the
+    /// keyboards that reports its triggers is one whose bindings the system
+    /// registers. Elsewhere the reader starts again with what was saved.
     fn rebinds_in_place(&self) -> bool {
-        false
+        self.reports_triggers() && self.input_reader() == InputReader::Devices
     }
 
     /// Whether a run started now could reach the window in front. On

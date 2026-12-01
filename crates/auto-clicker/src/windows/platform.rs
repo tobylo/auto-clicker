@@ -97,13 +97,6 @@ impl Platform for Windows {
         true
     }
 
-    /// A save registers its hotkeys beside the old ones before it writes
-    /// (decision 9, #144): Windows refuses a combination another program
-    /// holds.
-    fn rebinds_in_place(&self) -> bool {
-        true
-    }
-
     /// Registers the hotkeys on the message thread for as long as the
     /// reader runs, and passes on what the controller wants the keyboard
     /// read for and which recording runs. A reader started for a capture

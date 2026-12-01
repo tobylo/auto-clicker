@@ -155,7 +155,10 @@ impl<P: Platform> Controller<P> {
                         settings,
                         replace,
                         without_modifier,
-                    } => self.save_settings(id, &settings, replace, &without_modifier),
+                    } => match self.checked_save(&settings, &without_modifier) {
+                        Ok(config) => self.save_checked(id, config, replace),
+                        Err(outcome) => Some(outcome),
+                    },
                     Ask::Capture(capture) => self.start_capture(id, capture),
                     Ask::Pressed(pressed) => Some(self.pressed(pressed)),
                     Ask::ConfigureShortcuts { activation_token } => {
@@ -172,26 +175,26 @@ impl<P: Platform> Controller<P> {
         }
     }
 
-    /// Request `id`'s save: checked, then written and taken into use, or,
-    /// where its hotkeys are registered first, answered once they are.
-    fn save_settings(
-        &mut self,
-        id: u64,
-        draft: &Draft,
-        replace: bool,
-        without_modifier: &[Action],
-    ) -> Option<Outcome> {
+    /// The config a save's `draft` gives, once checked; else the answer.
+    fn checked_save(&self, draft: &Draft, without_modifier: &[Action]) -> Result<Config, Outcome> {
         if !self.settled() {
-            return Some(Outcome::Busy);
+            return Err(Outcome::Busy);
         }
-        let config = match draft.to_config().and_then(|config| self.allowed(config)) {
-            Ok(config) => config,
-            Err(refusal) => return Some(Outcome::Refused(refusal)),
-        };
+        let config = draft
+            .to_config()
+            .and_then(|config| self.allowed(config))
+            .map_err(Outcome::Refused)?;
         let unagreed = self.new_without_modifier(&config.hotkeys, without_modifier);
         if !unagreed.is_empty() {
-            return Some(Outcome::Confirm(Confirm::WithoutModifier(unagreed)));
+            return Err(Outcome::Confirm(Confirm::WithoutModifier(unagreed)));
         }
+        Ok(config)
+    }
+
+    /// Request `id`'s save of a checked `config`: written and taken into
+    /// use, or, where its hotkeys are registered first, answered once they
+    /// are.
+    fn save_checked(&mut self, id: u64, config: Config, replace: bool) -> Option<Outcome> {
         if self.rebinds(&config) {
             return self.propose(id, config, replace);
         }

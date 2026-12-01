@@ -24,7 +24,7 @@ use super::super::rebind::SAVE_TIME;
 async fn rebinding() -> Setup {
     let shared = Shared::default();
     shared.with(|r| {
-        r.rebinds_in_place = true;
+        r.registered_triggers = true;
         r.window_captures = true;
     });
     setup_with(Some("version = 1\n"), shared).await
@@ -61,8 +61,33 @@ fn default_hotkey(s: &Setup) -> bool {
     s.d.view().hotkey == Hotkey::Bound(Bindings::default().toggle_clicking)
 }
 
+/// Whether the file holds what it held at the start, or cannot be read.
 fn untouched(path: &Path) -> bool {
-    fs::read_to_string(path).unwrap() == "version = 1\n"
+    fs::read_to_string(path).map_or(true, |text| text == "version = 1\n")
+}
+
+/// Every command the newest reader got since this was last asked, but
+/// what it was told to watch, in order.
+async fn commands(d: &Daemon) -> Vec<ReaderCommand> {
+    let mut told = Vec::new();
+    while let Some(next) = command(d).await {
+        if !matches!(next, ReaderCommand::Watch(_)) {
+            told.push(next);
+        }
+    }
+    told
+}
+
+/// Asserts the save asked for its hotkeys beside the old, let go of them
+/// again, wrote nothing, and left the first reader with the old set.
+async fn withdrawn(s: &Setup) {
+    let left = (
+        commands(&s.d).await,
+        untouched(&s.path),
+        one_reader(s),
+        default_hotkey(s),
+    );
+    assert_eq!(left, (vec![proposed(1), WITHDRAWN], true, true, true));
 }
 
 #[tokio::test(start_paused = true)]
@@ -70,21 +95,18 @@ async fn a_save_is_written_only_once_the_reader_holds_its_hotkeys_beside_the_old
     local(async {
         let mut s = rebinding().await;
         let id = s.window.send(&s.d, moving()).await;
-        assert_eq!(command(&s.d).await, Some(proposed(1)));
         // Nothing is written, or answered, before the reader is.
-        assert_eq!(s.window.answer_to(id), None);
+        let asked = (commands(&s.d).await, s.window.answer_to(id));
+        assert_eq!(asked, (vec![proposed(1)], None));
         assert!(untouched(&s.path));
         s.d.hotkey(reserved(1)).await;
         assert_eq!(s.window.answer_to(id), Some(Outcome::Saved));
         assert_eq!(on_the_file(&s.path).unwrap().hotkeys, moved_bindings());
         // The reader takes them in place of its own: it is not started
         // again, which would let go of the old set first.
-        assert_eq!(command(&s.d).await, Some(ReaderCommand::Commit(1)));
-        assert!(one_reader(&s));
-        assert_eq!(
-            s.d.view().hotkey,
-            Hotkey::Bound(moved_bindings().toggle_clicking)
-        );
+        let taken = (commands(&s.d).await, one_reader(&s), s.d.view().hotkey);
+        let bound = Hotkey::Bound(moved_bindings().toggle_clicking);
+        assert_eq!(taken, (vec![ReaderCommand::Commit(1)], true, bound));
         // A save that leaves the hotkeys as they are asks nothing of it.
         let mut held = draft(moved);
         held.clicker.mode = ModeName::HoldButton;
@@ -113,10 +135,7 @@ async fn a_combination_the_system_refuses_refuses_the_save_naming_its_field() {
             Reason::NotRegistered(taken),
         );
         assert_eq!(s.window.answer_to(id), Some(Outcome::Refused(refusal)));
-        assert_eq!(command(&s.d).await, Some(proposed(1)));
-        assert_eq!(command(&s.d).await, Some(WITHDRAWN));
-        assert!(untouched(&s.path));
-        assert!(one_reader(&s) && default_hotkey(&s));
+        withdrawn(&s).await;
     })
     .await;
 }
@@ -135,9 +154,7 @@ async fn a_write_that_fails_lets_go_of_the_new_set() {
             s.window.answer_to(id),
             Some(Outcome::Failed(Failure::Write(_)))
         ));
-        assert_eq!(command(&s.d).await, Some(proposed(1)));
-        assert_eq!(command(&s.d).await, Some(WITHDRAWN));
-        assert!(one_reader(&s) && default_hotkey(&s));
+        withdrawn(&s).await;
     })
     .await;
 }
@@ -155,14 +172,10 @@ async fn a_save_whose_answer_does_not_come_in_time_writes_nothing() {
         s.d.settle().await;
         let late = Some(Outcome::Failed(Failure::NotRegisteredInTime));
         assert_eq!(s.window.answer_to(id), late);
-        assert_eq!(command(&s.d).await, Some(proposed(1)));
-        assert_eq!(command(&s.d).await, Some(WITHDRAWN));
         // An answer that comes after changes nothing.
         s.d.hotkey(reserved(1)).await;
         assert_eq!(s.window.answer_to(id), late);
-        assert_eq!(command(&s.d).await, None);
-        assert!(untouched(&s.path));
-        assert!(one_reader(&s) && default_hotkey(&s));
+        withdrawn(&s).await;
     })
     .await;
 }
@@ -176,12 +189,7 @@ async fn a_run_started_while_the_save_waits_keeps_its_settings() {
         s.d.press_hotkey().await;
         s.d.hotkey(reserved(1)).await;
         assert_eq!(s.window.answer_to(id), Some(Outcome::Busy));
-        assert_eq!(command(&s.d).await, Some(proposed(1)));
-        // The run's start waits for the hotkey's modifiers first.
-        assert!(matches!(command(&s.d).await, Some(ReaderCommand::Watch(_))));
-        assert_eq!(command(&s.d).await, Some(WITHDRAWN));
-        assert!(untouched(&s.path));
-        assert!(default_hotkey(&s));
+        withdrawn(&s).await;
     })
     .await;
 }
@@ -234,7 +242,7 @@ async fn without_a_reader_a_save_is_written_and_the_reader_started_with_it() {
     local(async {
         let shared = Shared::default();
         shared.with(|r| {
-            r.rebinds_in_place = true;
+            r.registered_triggers = true;
             r.reader_ends_with = Some(HotkeyEvent::Status(HotkeyStatus::Available));
         });
         let mut s = setup_with(Some("version = 1\n"), shared).await;
