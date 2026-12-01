@@ -52,8 +52,9 @@ pub(super) struct Reserved {
     ids: Vec<(i32, Action)>,
     /// Those registered for it alone, let go of with it.
     fresh: Vec<i32>,
-    /// What Windows refused, each with its action and whether the active
-    /// set binds it too (refused there already: it does not refuse a save).
+    /// What Windows refused, each with its action and whether the action
+    /// keeps a binding refused already ([`Active::refused_already`]), which
+    /// does not refuse a save.
     refused: Vec<(Action, Unregistered, bool)>,
 }
 
@@ -163,9 +164,8 @@ fn reserve(hwnd: HWND, active: &Active, operation: u64, bindings: Bindings) -> R
                 hotkey: binding,
                 why,
             };
-            reserved
-                .refused
-                .push((action, refused, active.binds(binding)));
+            let before = active.refused_already(action, binding);
+            reserved.refused.push((action, refused, before));
             continue;
         }
         if let Some(id) = active.holding(binding) {
@@ -185,7 +185,7 @@ fn reserve(hwnd: HWND, active: &Active, operation: u64, bindings: Bindings) -> R
                 reserved.fresh.push(id);
             }
             Err(why) => {
-                let old = active.binds(binding);
+                let old = active.refused_already(action, binding);
                 let refused = Unregistered {
                     hotkey: binding,
                     why,
@@ -257,12 +257,11 @@ impl Active {
             .map(|&(id, _)| id)
     }
 
-    /// Whether the active set binds `binding`, held or not.
-    fn binds(&self, binding: Binding) -> bool {
-        self.bindings
-            .actions()
-            .iter()
-            .any(|&(_, bound)| bound == binding)
+    /// Whether `action` keeps `binding`, which Windows did not register
+    /// for it in the active set: refused already, it refuses no save.
+    fn refused_already(&self, action: Action, binding: Binding) -> bool {
+        self.bindings.binding(action) == binding
+            && !self.ids.iter().any(|&(_, held)| held == action)
     }
 }
 

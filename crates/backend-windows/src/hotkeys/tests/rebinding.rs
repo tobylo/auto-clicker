@@ -279,5 +279,36 @@ fn a_binding_windows_takes_for_one_already_held_shares_its_registration() {
     assert_eq!(next(&received), reserved(3));
     drop(reading);
     freed(enter);
+    // Keypad Enter for clicking beside a recording that holds Enter: the
+    // new alias would leave recording without its hotkey, so it refuses.
+    let working = Bindings {
+        toggle_recording: enter,
+        ..rare()
+    };
+    let (third, received) = sink();
+    let reading = thread.remote().read_hotkeys(working, own(), third).unwrap();
+    next(&received);
+    assert_eq!(
+        next(&received),
+        HotkeyEvent::Status(HotkeyStatus::Available)
+    );
+    let alias = Bindings {
+        toggle_clicking: keypad_enter,
+        ..working
+    };
+    reading.propose(proposal(4, alias)).unwrap();
+    let lost = Unregistered {
+        hotkey: enter,
+        why: NotRegistered::Failed("another hotkey here is on the same key".to_owned().into()),
+    };
+    assert_eq!(
+        next(&received),
+        HotkeyEvent::Reserved {
+            operation: 4,
+            refused: Some((Action::ToggleRecording, lost)),
+        }
+    );
+    drop(reading);
+    freed(enter);
     thread.quit_and_join(JOIN).unwrap();
 }
