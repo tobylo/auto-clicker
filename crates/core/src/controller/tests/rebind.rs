@@ -61,9 +61,14 @@ fn default_hotkey(s: &Setup) -> bool {
     s.d.view().hotkey == Hotkey::Bound(Bindings::default().toggle_clicking)
 }
 
-/// Whether the file holds what it held at the start, or cannot be read.
+/// Whether the file still reads as what it held at the start.
 fn untouched(path: &Path) -> bool {
-    fs::read_to_string(path).map_or(true, |text| text == "version = 1\n")
+    fs::read_to_string(path).is_ok_and(|text| text == "version = 1\n")
+}
+
+/// Whether nothing was written where nothing can be: no file there.
+fn unwritten(path: &Path) -> bool {
+    !path.exists()
 }
 
 /// Every command the newest reader got since this was last asked, but
@@ -79,11 +84,12 @@ async fn commands(d: &Daemon) -> Vec<ReaderCommand> {
 }
 
 /// Asserts the save asked for its hotkeys beside the old, let go of them
-/// again, wrote nothing, and left the first reader with the old set.
-async fn withdrawn(s: &Setup) {
+/// again, left the file as `file` says, and left the first reader with the
+/// old set.
+async fn withdrawn(s: &Setup, file: fn(&Path) -> bool) {
     let left = (
         commands(&s.d).await,
-        untouched(&s.path),
+        file(&s.path),
         one_reader(s),
         default_hotkey(s),
     );
@@ -139,7 +145,7 @@ async fn a_combination_the_system_refuses_refuses_the_save_naming_its_field() {
             Reason::NotRegistered(taken),
         );
         assert_eq!(s.window.answer_to(id), Some(Outcome::Refused(refusal)));
-        withdrawn(&s).await;
+        withdrawn(&s, untouched).await;
     })
     .await;
 }
@@ -158,7 +164,7 @@ async fn a_write_that_fails_lets_go_of_the_new_set() {
             s.window.answer_to(id),
             Some(Outcome::Failed(Failure::Write(_)))
         ));
-        withdrawn(&s).await;
+        withdrawn(&s, unwritten).await;
     })
     .await;
 }
@@ -179,7 +185,7 @@ async fn a_save_whose_answer_does_not_come_in_time_writes_nothing() {
         // An answer that comes after changes nothing.
         s.d.hotkey(reserved(1)).await;
         assert_eq!(s.window.answer_to(id), late);
-        withdrawn(&s).await;
+        withdrawn(&s, untouched).await;
     })
     .await;
 }
@@ -195,7 +201,7 @@ async fn a_run_started_while_the_save_waits_keeps_its_settings() {
         assert_eq!(s.window.answer_to(id), Some(Outcome::Busy));
         s.d.hotkey(reserved(1)).await;
         assert_eq!(s.window.answer_to(id), Some(Outcome::Busy));
-        withdrawn(&s).await;
+        withdrawn(&s, untouched).await;
     })
     .await;
 }
