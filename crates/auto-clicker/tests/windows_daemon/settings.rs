@@ -237,3 +237,152 @@ fn every_tab_shows_and_saves_what_it_changes() {
     let shown = window.title();
     assert!(!shown.is_empty());
 }
+
+/// The hotkeys tab's rows, and where their Change buttons are.
+const CLICKING_ROW: i32 = 67;
+const RECORDING_ROW: i32 = 107;
+const CHANGE: i32 = 556;
+/// F9's and F10's scan codes and virtual keys.
+const F9: u16 = 0x43;
+const F10: u16 = 0x44;
+const VK_F9: u16 = 0x78;
+const VK_F10: u16 = 0x79;
+
+/// Captures Ctrl+Shift+`key` into the hotkey on `row`.
+fn capture(window: desktop::Window, row: i32, key: u16) {
+    desktop::click(at(window, CHANGE, row), desktop::Button::Left).unwrap();
+    look("capturing");
+    // The capture's request reaches the daemon before the key does.
+    sleep(Duration::from_millis(500));
+    press(&[CTRL, SHIFT, key]);
+    // Answered before anything else is asked.
+    sleep(Duration::from_millis(500));
+}
+
+/// Clicks Save.
+fn save(window: desktop::Window) {
+    look("before the save");
+    desktop::click(at(window, 602, -14), desktop::Button::Left).unwrap();
+}
+
+/// The config file's text, in lower case.
+fn config_text(home: &Home) -> String {
+    let path = home.0.join(r"roaming\auto-clicker\config.toml");
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .to_lowercase()
+}
+
+/// Starts the hold of F13 by Ctrl+Shift+`key` and stops it again.
+fn holds_by(key: u16) {
+    super::combination(key);
+    super::f13(true);
+    super::combination(key);
+    released(VK_F13, Instant::now());
+}
+
+#[test]
+#[ignore = "starts the daemon in the desktop, uses its settings window and presses hotkeys: run in the WN01 VM through `vm run`"]
+fn a_rebound_hotkey_works_at_once_and_a_taken_one_refuses_the_save() {
+    let (home, daemon) = super::with_hotkeys("rebind", HOLD_F13);
+    let icon = promoted_icon(daemon.process());
+    choose(icon, None, label("Settings"));
+    let (_, window) = wait_for("settings window", || titled_window(&daemon));
+    wait_for("the window in front", || window.in_front().then_some(()));
+    open_tab(window, HOTKEYS);
+    // Clicking moves to F9: it works at once, and F6 is let go.
+    capture(window, CLICKING_ROW, F9);
+    save_until(&home, window, &["toggle_clicking = \"ctrl+shift+f9\""]);
+    wait_for("F6 let go", || {
+        (!desktop::HeldHotkey::taken(VK_F6)).then_some(())
+    });
+    assert!(desktop::HeldHotkey::taken(VK_F9));
+    holds_by(F9);
+    // Recording to F10, which another program takes before the save: the
+    // save is refused, nothing is written, and the old set keeps working.
+    capture(window, RECORDING_ROW, F10);
+    let held = desktop::HeldHotkey::hold(VK_F10).unwrap();
+    let before = config_text(&home);
+    save(window);
+    sleep(Duration::from_secs(2));
+    assert_eq!(config_text(&home), before, "a refused save wrote");
+    assert!(
+        desktop::HeldHotkey::taken(VK_F7),
+        "the old recording hotkey"
+    );
+    holds_by(F9);
+    // Let go by the other program, the same save goes through: the first
+    // was answered, or the window would not ask again.
+    drop(held);
+    save_until(&home, window, &["toggle_recording = \"ctrl+shift+f10\""]);
+    wait_for("F7 let go", || {
+        (!desktop::HeldHotkey::taken(VK_F7)).then_some(())
+    });
+    assert!(desktop::HeldHotkey::taken(VK_F10));
+    drop(home);
+}
+
+/// The clicker tab's "Pick on the screen…" button.
+const PICK: (i32, i32) = (556, 267);
+
+/// How far, in physical pixels, a click may land from where it was
+/// picked: the point is kept in 65,536ths of the screens' width and height,
+/// finer than a pixel on any screen, and rounded once each way.
+const NEAR: i32 = 1;
+
+#[test]
+#[ignore = "starts the daemon in the desktop, picks a point on its overlay and clicks there: run in the WN01 VM (100 %) and on the PC (125 %) through `vm run` and `pc run`"]
+fn a_point_picked_on_the_screen_is_where_the_clicks_land() {
+    // Physical pixels, as the daemon and the overlay count them.
+    let _ = auto_clicker_backend_windows::become_per_monitor_aware();
+    let home = Home::new("pick");
+    home.config("version = 1\ntray_start_delay = 0\n");
+    let mut daemon = home.start();
+    home.running(&mut daemon);
+    // The clicks land in a window of the test's own, off the settings
+    // window, at a point of odd coordinates that no rounding hits by luck.
+    let target = super::in_front(false);
+    let area = target.area();
+    let picked = desktop::Point {
+        x: area.left + (area.right - area.left) / 3 + 7,
+        y: area.top + (area.bottom - area.top) / 3 + 3,
+    };
+    let icon = promoted_icon(daemon.process());
+    choose(icon, None, label("Settings"));
+    let (_, window) = wait_for("settings window", || titled_window(&daemon));
+    wait_for("the window in front", || window.in_front().then_some(()));
+    open_tab(window, CLICKER);
+    desktop::click(at(window, PICK.0, PICK.1), desktop::Button::Left).unwrap();
+    // The overlays cover every screen: the window is no longer in front.
+    wait_for("the overlays", || (!window.in_front()).then_some(()));
+    look("picking");
+    desktop::click(picked, desktop::Button::Left).unwrap();
+    wait_for("the window back in front", || {
+        window.in_front().then_some(())
+    });
+    save(window);
+    wait_for("the point saved", || {
+        config_text(&home)
+            .lines()
+            .any(|line| line.starts_with("position = { x ="))
+            .then_some(())
+    });
+    println!(
+        "saved: {}",
+        config_text(&home)
+            .lines()
+            .find(|line| line.starts_with("position"))
+            .unwrap_or_default()
+    );
+    desktop::move_pointer(desktop::Point { x: 5, y: 5 }).unwrap();
+    choose(icon, None, label("Start clicking"));
+    let landed = wait_for("a click at the point", || {
+        let at = desktop::pointer().unwrap();
+        let near = (at.x - picked.x).abs() <= NEAR && (at.y - picked.y).abs() <= NEAR;
+        near.then_some(at)
+    });
+    println!("picked {picked:?}, clicked at {landed:?}");
+    choose(icon, None, label("Stop clicking"));
+    drop(target);
+    drop(home);
+}

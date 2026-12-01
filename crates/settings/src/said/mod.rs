@@ -180,6 +180,7 @@ impl Said<'_> {
             Failure::Desktop(why) => s(why),
             Failure::NotOpened => t.invoke_failure_not_opened(),
             Failure::Hotkeys(why) => self.unavailable(why),
+            Failure::NotRegisteredInTime => t.invoke_failure_not_registered_in_time(),
         }
     }
 
@@ -219,6 +220,7 @@ impl Said<'_> {
             Reason::OnClickerKey(hotkey) => t.invoke_reason_on_clicker_key(s(hotkey)),
             Reason::Binding(why) => s(why),
             Reason::DesktopChooses => t.invoke_desktop_delivers(),
+            Reason::NotRegistered(refused) => self.unregistered(refused),
         }
     }
 

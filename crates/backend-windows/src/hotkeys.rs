@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
+use auto_clicker_core::controller::Proposal;
 use auto_clicker_core::hotkeys::{
     Action, Binding, Bindings, HotkeyEvent, HotkeyStatus, Keyboard, Modifier, NotRegistered,
     Registered, Triggers, Unregistered, Watching,
@@ -42,7 +43,7 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayoutList, HKL, MAPVK_VSC_TO_VK_EX, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyExW, RegisterHotKey, UnregisterHotKey,
+    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyExW, RegisterHotKey,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, EVENT_SYSTEM_DESKTOPSWITCH, GIDC_REMOVAL, GetMessageTime, GetQueueStatus, MSG,
@@ -56,6 +57,7 @@ use crate::raw_input::{self, Holder, Raw, RawKey, Unread};
 use crate::watchdog::Table;
 
 mod place;
+mod rebind;
 mod recording;
 
 use place::Spot;
@@ -87,6 +89,8 @@ struct Wish {
     watching: Watching,
     /// The recording that runs, if one does, and where what it heard goes.
     recording: Option<(u64, RecordSink)>,
+    /// Bindings a save would bind, to register beside these ([`rebind`]).
+    proposal: Option<Proposal>,
 }
 
 /// One reader's hotkeys, registered on the message thread while this
@@ -120,6 +124,7 @@ impl Remote {
                 send,
                 watching: Watching::default(),
                 recording: None,
+                proposal: None,
             });
         });
         let reading = HotkeyReading {
@@ -172,6 +177,42 @@ impl HotkeyReading {
     }
 }
 
+impl HotkeyReading {
+    /// Registers `proposal`'s bindings beside these, which keep working,
+    /// and says whether Windows took them all ([`HotkeyEvent::Reserved`]);
+    /// with `None`, lets go of what the last proposal registered.
+    ///
+    /// # Errors
+    /// The window is gone, or Windows refused the post. A proposal then
+    /// goes unanswered; one let go of is let go of at the next raw event.
+    pub fn propose(&self, proposal: Option<Proposal>) -> io::Result<()> {
+        self.remote.wanted(|wanted| {
+            if let Some(wish) = wanted.reader.as_mut().filter(|wish| wish.id == self.id) {
+                wish.proposal = proposal;
+            }
+        });
+        self.remote.post(WM_HOTKEYS_CHANGED, 0, 0)
+    }
+
+    /// Takes the bindings of proposal `operation`, if it is the one named,
+    /// in place of these: the old ones no longer bound go, and the triggers
+    /// and what Windows refused come as from a new registration.
+    ///
+    /// # Errors
+    /// The window is gone, or Windows refused the post: the old bindings
+    /// stay registered until the next post.
+    pub fn commit(&self, operation: u64) -> io::Result<()> {
+        self.remote.wanted(|wanted| {
+            if let Some(wish) = wanted.reader.as_mut().filter(|wish| wish.id == self.id)
+                && let Some(proposal) = wish.proposal.take_if(|p| p.operation == operation)
+            {
+                wish.bindings = proposal.bindings;
+            }
+        });
+        self.remote.post(WM_HOTKEYS_CHANGED, 0, 0)
+    }
+}
+
 impl Drop for HotkeyReading {
     /// Unregisters the hotkeys, unless another reader took over already.
     fn drop(&mut self) {
@@ -202,6 +243,10 @@ struct Active {
     bindings: Bindings,
     /// The recording read for, while one runs.
     recording: Option<Recording>,
+    /// A save's bindings, registered beside these ([`rebind`]).
+    reserved: Option<rebind::Reserved>,
+    /// The last proposal answered: each is answered once.
+    proposed: Option<u64>,
 }
 
 /// What a step on the active hotkeys says, in order.
@@ -391,16 +436,27 @@ fn catch_up(hwnd: HWND, remote: &Remote) -> Vec<Sent> {
             watch_desktop(hwnd);
         }
     }
-    let (watching, recording) = wish
-        .map(|wish| (wish.watching, wish.recording))
-        .unwrap_or_default();
+    let (watching, recording, wanted) = match wish {
+        Some(wish) => {
+            let wanted = rebind::Wanted {
+                bindings: wish.bindings,
+                proposal: wish.proposal,
+            };
+            (wish.watching, wish.recording, Some(wanted))
+        }
+        None => (Watching::default(), None, None),
+    };
     let mut sent = recording
         .as_ref()
         .map(|&(id, _)| fence(hwnd, id))
         .unwrap_or_default();
     TICK.set(tick_now());
     sent.extend(with_active(hwnd, |active, keyboard| {
-        let mut said = record(hwnd, active, recording);
+        let mut said = match &wanted {
+            Some(wanted) => rebind::follow(hwnd, active, wanted, keyboard),
+            None => Vec::new(),
+        };
+        said.extend(record(hwnd, active, recording));
         if active.watching != watching {
             active.watching = watching.clone();
             said.extend(hotkeys(active.registered.watch(watching, keyboard)));
@@ -476,23 +532,37 @@ fn stop_behind(hwnd: HWND, remote: &Remote) {
         .unwrap_or_else(PoisonError::into_inner)
         .reader
         .as_ref()
-        .map(|wish| (wish.id, wish.recording.as_ref().map(|&(id, _)| id)));
+        .map(|wish| Behind {
+            id: wish.id,
+            recording: wish.recording.as_ref().map(|&(id, _)| id),
+            wanted: rebind::Wanted {
+                bindings: wish.bindings,
+                proposal: wish.proposal,
+            },
+        });
     let reader_gone = ACTIVE.with_borrow_mut(|active| {
         let Some(active) = active.as_mut() else {
             return false;
         };
-        if wanted.map(|(id, _)| id) != Some(active.id) {
+        let Some(wanted) = wanted.filter(|wanted| wanted.id == active.id) else {
             return true;
-        }
-        let recording = wanted.and_then(|(_, recording)| recording);
-        if active.recording.as_ref().map(|recording| recording.id) != recording {
+        };
+        if active.recording.as_ref().map(|recording| recording.id) != wanted.recording {
             active.recording = None;
         }
+        rebind::let_go_behind(hwnd, active, &wanted.wanted);
         false
     });
     if reader_gone {
         end(hwnd);
     }
+}
+
+/// What [`stop_behind`] compares the active reader with.
+struct Behind {
+    id: u64,
+    recording: Option<u64>,
+    wanted: rebind::Wanted,
 }
 
 /// Unregisters every hotkey and stops reading the keyboard: the reader is
@@ -507,13 +577,11 @@ pub(crate) fn end(hwnd: HWND) {
     active
         .registered
         .end(&mut RawKeyboard::new(hwnd, &active.own));
+    if let Some(reserved) = active.reserved.take() {
+        reserved.let_go(hwnd);
+    }
     for &(id, _) in &active.ids {
-        // SAFETY: `hwnd` is this thread's window, which registered `id`.
-        // A failure leaves a hotkey that goes with the window.
-        #[allow(unsafe_code)]
-        unsafe {
-            UnregisterHotKey(hwnd, id)
-        };
+        rebind::unregister(hwnd, id);
     }
 }
 
@@ -895,8 +963,9 @@ fn register(hwnd: HWND, wish: &Wish) -> Active {
     let mut ids = Vec::new();
     let mut taken = Vec::new();
     let mut refused = Vec::new();
-    for (index, (action, binding)) in wish.bindings.actions().into_iter().enumerate() {
-        let id = hotkey_id(wish.id, index);
+    for (action, binding) in wish.bindings.actions() {
+        let live: Vec<i32> = ids.iter().map(|&(id, _)| id).collect();
+        let id = rebind::next_id(&live);
         match register_one(hwnd, id, binding) {
             Ok(()) => {
                 ids.push((id, action));
@@ -927,20 +996,9 @@ fn register(hwnd: HWND, wish: &Wish) -> Active {
         registered: Registered::new(taken, |binding| set_off_here(binding.key())),
         bindings: wish.bindings,
         recording: None,
+        reserved: None,
+        proposed: None,
     }
-}
-
-/// The hotkey ids a program may use run from 0 to 0xBFFF.
-const HOTKEY_IDS: u64 = 0xC000;
-
-/// The id of a reader's `index`th hotkey: each reader its own three, so a
-/// `WM_HOTKEY` still queued from a reader that was replaced matches none of
-/// its replacement's (they come round again only after 16,383 readers).
-fn hotkey_id(reader: u64, index: usize) -> i32 {
-    let block = reader % (HOTKEY_IDS / 3 - 1);
-    let index = u64::try_from(index).unwrap_or(0) % 3;
-    // Below 0xC000, so it fits.
-    i32::try_from(block * 3 + index + 1).unwrap_or(1)
 }
 
 /// Keys Windows reports in raw input otherwise than they are sent, which

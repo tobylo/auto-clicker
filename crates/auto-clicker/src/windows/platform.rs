@@ -97,6 +97,13 @@ impl Platform for Windows {
         true
     }
 
+    /// A save registers its hotkeys beside the old ones before it writes
+    /// (decision 9, #144): Windows refuses a combination another program
+    /// holds.
+    fn rebinds_in_place(&self) -> bool {
+        true
+    }
+
     /// Registers the hotkeys on the message thread for as long as the
     /// reader runs, and passes on what the controller wants the keyboard
     /// read for and which recording runs. A reader started for a capture
@@ -137,13 +144,7 @@ impl Platform for Windows {
                 tokio::select! {
                     // `said` is held here, so the channel never closes.
                     Some(said) = heard.recv() => pass(said, &feed, &send),
-                    command = commands.next() => {
-                        if let ReaderCommand::Watch(watching) = command {
-                            // One that could not be posted is caught up by
-                            // the next, or ends with the window.
-                            let _ = hotkeys.watch(watching);
-                        }
-                    }
+                    command = commands.next() => command_thread(&hotkeys, command, &send),
                     () = feed.changed() => follow(&hotkeys, &feed, &record, &send),
                 }
             }
@@ -220,6 +221,31 @@ fn sinks(said: &mpsc::UnboundedSender<Said>, started: Instant) -> (Sink, RecordS
         });
     });
     (sink, record)
+}
+
+/// Hands the thread what the controller asked of the reader. A watch or a
+/// proposal that could not be posted is caught up by the next post, or
+/// ends with the window; an unanswered proposal, at the save's deadline.
+/// A commit that could not be posted leaves the old hotkeys registered
+/// while the controller takes the new ones: the hotkeys say so.
+fn command_thread(hotkeys: &HotkeyReading, command: ReaderCommand, send: &HotkeySender) {
+    match command {
+        ReaderCommand::Watch(watching) => {
+            let _ = hotkeys.watch(watching);
+        }
+        ReaderCommand::Propose(proposal) => {
+            let _ = hotkeys.propose(proposal);
+        }
+        ReaderCommand::Commit(operation) => {
+            if let Err(err) = hotkeys.commit(operation) {
+                let why = format!("the message thread refused the new hotkeys: {err}");
+                let why = Unavailable::ReadFailed(why.into());
+                send.send(HotkeyEvent::Status(HotkeyStatus::Unavailable(why)));
+            }
+        }
+        // The desktop's settings are Linux's.
+        ReaderCommand::ConfigureShortcuts { .. } => {}
+    }
 }
 
 /// Tells the thread which recording runs now, if any, by the count of

@@ -73,12 +73,12 @@ impl Window {
 
 /// What the user agreed to in a save.
 #[derive(Default)]
-struct Agreed {
+pub(super) struct Agreed {
     replace: bool,
     without_modifier: Vec<Action>,
 }
 
-fn save(settings: Draft, agreed: Agreed) -> Ask {
+pub(super) fn save(settings: Draft, agreed: Agreed) -> Ask {
     Ask::Save {
         settings,
         replace: agreed.replace,
@@ -86,7 +86,7 @@ fn save(settings: Draft, agreed: Agreed) -> Ask {
     }
 }
 
-const REPLACE: Agreed = Agreed {
+pub(super) const REPLACE: Agreed = Agreed {
     replace: true,
     without_modifier: Vec::new(),
 };
@@ -150,7 +150,7 @@ fn hold_right(d: &mut Draft) {
     d.clicker.button = crate::config::ButtonName::Right;
 }
 
-fn on_the_file(path: &PathBuf) -> Option<Config> {
+pub(super) fn on_the_file(path: &PathBuf) -> Option<Config> {
     Config::parse(&fs::read_to_string(path).ok()?).ok()
 }
 
@@ -162,13 +162,13 @@ fn refused_at(outcome: Outcome) -> Field {
 }
 
 /// Bindings away from the defaults, F9 to F11.
-fn moved(d: &mut Draft) {
+pub(super) fn moved(d: &mut Draft) {
     d.hotkeys.toggle_clicking = "Ctrl+F9".to_owned();
     d.hotkeys.toggle_recording = "Ctrl+F10".to_owned();
     d.hotkeys.toggle_playback = "Ctrl+F11".to_owned();
 }
 
-fn moved_bindings() -> Bindings {
+pub(super) fn moved_bindings() -> Bindings {
     draft(moved).to_config().unwrap().hotkeys
 }
 

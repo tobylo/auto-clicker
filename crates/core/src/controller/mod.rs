@@ -23,6 +23,7 @@ mod desktop;
 mod hotkeys;
 mod pick;
 mod playback;
+mod rebind;
 mod recording;
 mod recordings;
 mod screen;
@@ -41,7 +42,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 
-pub use hotkeys::{HotkeyReader, HotkeySender, ReaderCommand, ReaderCommands};
+pub use hotkeys::{HotkeyReader, HotkeySender, Proposal, ReaderCommand, ReaderCommands};
 pub use recordings::WINDOW_RECORDINGS;
 pub use screen::{LayoutSignal, LayoutWatch};
 pub use session::{Blocked, SessionFacts};
@@ -220,6 +221,16 @@ pub trait Platform {
     /// default reads them itself.
     fn window_captures(&self) -> bool {
         window_captures(self.input_reader())
+    }
+
+    /// Whether the reader registers new bindings beside its own before a
+    /// save writes them, and takes them in place of its own after
+    /// ([`ReaderCommand::Propose`]): where the system refuses a combination
+    /// another program holds (Windows: M5 brief decision 9), so a refused
+    /// one refuses the save and the old ones keep working. The default
+    /// starts the reader again with what was saved.
+    fn rebinds_in_place(&self) -> bool {
+        false
     }
 
     /// Whether a run started now could reach the window in front. On
@@ -739,6 +750,7 @@ impl<P: Platform> Controller<P> {
                 }
             }
             HotkeyEvent::Configured { operation, result } => self.configured(operation, result),
+            HotkeyEvent::Reserved { operation, refused } => self.reserved(operation, refused),
         }
     }
 

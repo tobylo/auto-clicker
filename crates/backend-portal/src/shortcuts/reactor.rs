@@ -210,7 +210,10 @@ where
                     None
                 }
             },
-            Wake::Command(ReaderCommand::Watch(_)) => None,
+            // The desktop chooses the shortcuts: nothing to rebind.
+            Wake::Command(
+                ReaderCommand::Watch(_) | ReaderCommand::Propose(_) | ReaderCommand::Commit(_),
+            ) => None,
             Wake::Signal(Some(Signal::Activated(id))) => session.activated(&id),
             Wake::Signal(Some(Signal::Deactivated(_))) => {
                 session.deactivated(Instant::now());
