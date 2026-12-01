@@ -163,7 +163,9 @@ fn reserve(hwnd: HWND, active: &Active, operation: u64, bindings: Bindings) -> R
                 hotkey: binding,
                 why,
             };
-            reserved.refused.push((action, refused, false));
+            reserved
+                .refused
+                .push((action, refused, active.binds(binding)));
             continue;
         }
         if let Some(id) = active.holding(binding) {

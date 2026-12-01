@@ -140,18 +140,22 @@ impl Remote {
     /// Changes what the runtime wants of the thread, and posts to wake it.
     /// A post Windows refused (its queue is full) is caught up after the
     /// thread's next message, so the change is never left waiting for
-    /// another; only a window that is gone takes nothing.
+    /// another; only a window that is gone takes nothing. The slot stays
+    /// locked until the refusal is marked, as [`crate::slot::Slot::give`]
+    /// keeps its own: the thread cannot drain its queue and go idle in
+    /// between without seeing the mark.
     ///
     /// # Errors
     /// Either refusal, as the post's.
     fn want(&self, change: impl FnOnce(&mut Wanted)) -> io::Result<()> {
-        change(&mut self.wanted());
+        let mut wanted = self.wanted();
+        change(&mut wanted);
         let posted = self.post(WM_HOTKEYS_CHANGED, 0, 0);
         if posted
             .as_ref()
             .is_err_and(|err| err.kind() != io::ErrorKind::NotConnected)
         {
-            self.wanted().missed = true;
+            wanted.missed = true;
         }
         posted
     }

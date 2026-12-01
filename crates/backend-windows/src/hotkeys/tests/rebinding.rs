@@ -221,8 +221,8 @@ fn a_binding_windows_takes_for_one_already_held_shares_its_registration() {
         ..rare()
     };
     let (thread, _) = started();
-    let (sink, received) = sink();
-    let reading = thread.remote().read_hotkeys(old, own(), sink).unwrap();
+    let (first, received) = sink();
+    let reading = thread.remote().read_hotkeys(old, own(), first).unwrap();
     next(&received);
     assert_eq!(
         next(&received),
@@ -260,6 +260,23 @@ fn a_binding_windows_takes_for_one_already_held_shares_its_registration() {
         HotkeyEvent::Status(HotkeyStatus::Available)
     );
     assert!(!free(enter), "the one registration stays");
+    drop(reading);
+    freed(enter);
+    // A set that holds both already, the second refused, saves a change
+    // elsewhere: the refusal it had refuses nothing.
+    let (again, received) = sink();
+    let reading = thread.remote().read_hotkeys(both, own(), again).unwrap();
+    next(&received);
+    assert!(matches!(
+        next(&received),
+        HotkeyEvent::Status(HotkeyStatus::Refused(_))
+    ));
+    let elsewhere = Bindings {
+        toggle_playback: binding("Ctrl+Alt+Shift+F24"),
+        ..both
+    };
+    reading.propose(proposal(3, elsewhere)).unwrap();
+    assert_eq!(next(&received), reserved(3));
     drop(reading);
     freed(enter);
     thread.quit_and_join(JOIN).unwrap();

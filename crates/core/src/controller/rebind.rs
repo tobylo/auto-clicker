@@ -106,9 +106,11 @@ impl<P: Platform> Controller<P> {
 
     /// A run, its start or a recording that came while a save waits (the
     /// tray, a hotkey of the old set) ends the save: it keeps the settings
-    /// it started with, and the proposal is let go of before a run is first
-    /// polled, so the run never presses a key the proposal holds. Called
-    /// before each wait, the one place every way out of idle passes.
+    /// it started with, and the proposal is let go of, asked before a run is
+    /// first polled. A press the run makes before the message thread lets
+    /// go, a few milliseconds at most, Windows takes for the reservation,
+    /// which fires nothing. Called before each wait, the one place every
+    /// way out of idle passes.
     pub(super) fn end_save_unless_idle(&mut self) {
         if !self.idle() {
             self.end_save(Outcome::Busy);
