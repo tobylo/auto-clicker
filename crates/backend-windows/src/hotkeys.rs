@@ -175,9 +175,7 @@ impl HotkeyReading {
         });
         self.remote.post(WM_HOTKEYS_CHANGED, 0, 0)
     }
-}
 
-impl HotkeyReading {
     /// Registers `proposal`'s bindings beside these, which keep working,
     /// and says whether Windows took them all ([`HotkeyEvent::Reserved`]);
     /// with `None`, lets go of what the last proposal registered.
