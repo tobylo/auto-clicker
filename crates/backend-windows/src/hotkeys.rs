@@ -982,7 +982,7 @@ fn position_before(active: &mut Active) -> Vec<Said> {
 /// that set off hotkeys is forgotten, and what the user holds read again.
 fn keys_unheard(active: &mut Active) {
     if let Some(recording) = active.recording.as_mut() {
-        recording.twins = recording::Twins::default();
+        recording.keys_unheard();
     }
     reread(active);
 }
@@ -1259,7 +1259,15 @@ const PAUSE: u16 = 119;
 #[allow(unsafe_code)]
 fn down_as_break(key: Key) -> bool {
     // SAFETY: plain call. The high bit says the key is down.
-    key.code() == PAUSE && unsafe { GetAsyncKeyState(i32::from(VK_CANCEL)) < 0 }
+    as_break(key, || unsafe {
+        GetAsyncKeyState(i32::from(VK_CANCEL)) < 0
+    })
+}
+
+/// Whether `key` is down as Break, `break_down` saying whether Break's
+/// virtual key is: only Pause is.
+fn as_break(key: Key, break_down: impl FnOnce() -> bool) -> bool {
+    key.code() == PAUSE && break_down()
 }
 
 fn modifier_flag(modifier: Modifier) -> u32 {

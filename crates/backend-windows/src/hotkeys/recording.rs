@@ -163,6 +163,12 @@ impl Recording {
         heard
     }
 
+    /// Key events may have gone unheard: what it knew of the keys that set
+    /// off hotkeys is forgotten.
+    pub(super) fn keys_unheard(&mut self) {
+        self.twins = Twins::default();
+    }
+
     /// What the next position is sent against, as of now.
     pub(super) fn mark(&self) -> Mark {
         self.mark.clone()

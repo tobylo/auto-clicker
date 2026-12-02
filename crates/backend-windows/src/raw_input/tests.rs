@@ -231,6 +231,9 @@ fn a_removal_refused_at_a_release_is_tried_again_at_each_event_until_it_goes() {
 fn a_key_sent_by_its_virtual_key_alone_takes_the_layouts_scan_code() {
     // F7, which is at the same place on every layout.
     assert_eq!(scan_code(0, 0, 0x76), Some((0x41, false)));
+    // Right Ctrl and the left Windows key, which the layout gives with E0.
+    assert_eq!(scan_code(0, 0, 0xa3), Some((0x1d, true)));
+    assert_eq!(scan_code(0, 0, 0x5b), Some((0x5b, true)));
     // A virtual key the layout has no scan code for.
     assert_eq!(scan_code(0, 0, 0xff), None);
     // A scan code given is kept, E0 from the flags.
