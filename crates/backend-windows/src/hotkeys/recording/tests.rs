@@ -1200,43 +1200,6 @@ fn a_hotkey_set_off_by_a_keypad_key_is_left_out_as_its_own_key() {
     reading.end();
 }
 
-#[test]
-#[ignore = "presses a hotkey from the keypad with NumLock off: run in the WN01 VM through `vm run`"]
-fn a_hotkey_set_off_by_a_keypad_key_to_start_is_left_out_as_its_own_key() {
-    // The recording hotkey on Home, set off by keypad 7 while no recording
-    // runs: the recording it starts hears keypad 7's repeat and release as
-    // Home's.
-    const KP7: u16 = 0x47;
-    const MODIFIERS: [u16; 2] = [0x1d, 0x2a];
-    assert!(!numlock_on(), "NumLock must be off");
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let bindings = Bindings {
-        toggle_recording: Binding::parse("Ctrl+Shift+Home").unwrap(),
-        ..rare()
-    };
-    let reading = Reading::with(bindings, false, None);
-    let _up = crate::hotkeys::tests::LetGo(&[0x1d, 0x2a, KP7]);
-    desktop::keys(&[(0x1d, true), (0x2a, true), (KP7, true)]).unwrap();
-    until(&reading.got, |got| {
-        matches!(
-            got,
-            Got::Hotkey(HotkeyEvent::Fired(Action::ToggleRecording))
-        )
-    });
-    // The controller starts the recording; keypad 7 is still held.
-    reading.record(Some(9));
-    until(&reading.got, is_held);
-    desktop::keys(&[(KP7, true), (KP7, false)]).unwrap();
-    desktop::keys(&MODIFIERS.map(|scan| (scan, false))).unwrap();
-    let all = arrived(&reading.got, Duration::from_millis(500));
-    let shown_all: Vec<String> = all.iter().map(shown).collect();
-    let (home, kp7) = (key_code("home"), key_code("kp7"));
-    let heard = keys_heard(&all);
-    assert!(heard.contains(&(home, false)), "{shown_all:#?}");
-    assert!(heard.iter().all(|&(code, _)| code != kp7), "{shown_all:#?}");
-    reading.end();
-}
-
 /// Whether NumLock is on.
 #[allow(unsafe_code)]
 fn numlock_on() -> bool {

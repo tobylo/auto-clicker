@@ -163,25 +163,10 @@ impl Recording {
         heard
     }
 
-    /// It was started by the hotkey on `bound`, of whose key `twins` holds
-    /// what is known: kept while `bound`'s virtual key is down, since that
-    /// key, or one that shares its virtual key, is then still held.
-    pub(super) fn started_by(&mut self, bound: u16, twins: Twins) {
-        let held = Key::new(bound).and_then(virtual_key).is_some_and(down);
-        if held {
-            self.twins = twins;
-        }
-    }
-
     /// Key events may have gone unheard: what it knew of the keys that set
     /// off hotkeys is forgotten.
     pub(super) fn keys_unheard(&mut self) {
         self.twins = Twins::default();
-    }
-
-    /// What the next position is sent against, as of now.
-    pub(super) fn mark(&self) -> Mark {
-        self.mark.clone()
     }
 
     /// The position `read` before the user's event at tick count `tick`,
@@ -259,11 +244,17 @@ impl Mark {
             return None;
         }
         self.sent(point, &on);
-        Some(Heard::Position {
-            point,
-            by: PointerSource::Windows,
-            on,
-        })
+        Some(position(Placed { point, on }))
+    }
+}
+
+/// What the recording hears of the pointer `read`.
+pub(super) fn position(read: Placed) -> Heard {
+    let Placed { point, on } = read;
+    Heard::Position {
+        point,
+        by: PointerSource::Windows,
+        on,
     }
 }
 
