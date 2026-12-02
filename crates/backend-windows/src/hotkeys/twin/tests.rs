@@ -164,7 +164,11 @@ fn a_hotkey_whose_key_is_up_once_the_queue_is_heard_is_forgotten() {
     // All held: the queue is not even asked.
     twins.settle(|_| true, || panic!("asked"));
     twins.settle(|bound| bound == ENTER, || true);
-    // A later keypad 7 is itself; keypad Enter is still Enter's.
+    // A later keypad 7 is itself; keypad Enter is still Enter's, and,
+    // once known down, stays so though Enter reads up (main Enter let go).
+    assert_eq!(twins.hear(key(KP_ENTER, true, 300)), ENTER);
+    twins.settle(|_| false, || true);
     assert_eq!(twins.hear(key(KP7, true, 400)), KP7);
     assert_eq!(twins.hear(key(KP_ENTER, false, 410)), ENTER);
+    assert!(twins.open.is_empty());
 }

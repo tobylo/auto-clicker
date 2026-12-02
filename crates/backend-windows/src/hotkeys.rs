@@ -681,9 +681,11 @@ pub(crate) fn answer(
             session_changed(hwnd);
         }
         // A device's arrival is queued as raw input too (QS_RAWINPUT), so
-        // a held read waiting for the queue to empty is asked again; the
-        // message goes on to the default.
+        // a held read, or a settling of the keypad keys, waiting for the
+        // queue to empty is tried again; the message goes on to the
+        // default.
         WM_INPUT_DEVICE_CHANGE => {
+            settle_twins();
             deliver(owed_reread(hwnd));
             return None;
         }

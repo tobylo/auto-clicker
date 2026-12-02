@@ -91,13 +91,19 @@ impl Twins {
         }
     }
 
-    /// Forgets what is known of the hotkeys on keys `held` says are up,
-    /// when `quiet` says, asked after the keys, that no input is queued:
-    /// with all input heard, no event of their press can still come, so
-    /// an entry its events went by unseen cannot take a later press. A
-    /// release queued before the keys were read keeps them.
+    /// Forgets the hotkeys whose key is not known yet on keys `held` says
+    /// are up, when `quiet` says, asked after the keys, that no input is
+    /// queued: with all input heard, no event of their press can still
+    /// come, so an entry its events went by unseen cannot take a later
+    /// press. A release queued before the keys were read keeps them. A key
+    /// known down stays its hotkey's until its own release: another key
+    /// of its virtual key coming up reads that virtual key up.
     pub(super) fn settle(&mut self, held: impl Fn(u16) -> bool, quiet: impl FnOnce() -> bool) {
-        let keep: Vec<bool> = self.open.iter().map(|twin| held(twin.bound())).collect();
+        let keep: Vec<bool> = self
+            .open
+            .iter()
+            .map(|twin| matches!(twin, Twin::Down { .. }) || held(twin.bound()))
+            .collect();
         if keep.iter().all(|&held| held) || !quiet() {
             return;
         }
