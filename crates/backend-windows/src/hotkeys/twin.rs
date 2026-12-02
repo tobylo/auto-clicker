@@ -91,12 +91,18 @@ impl Twins {
         }
     }
 
-    /// Forgets what is known of the hotkeys on keys `held` says are up:
-    /// with the input queued so far heard, no event of their press can
-    /// still come, so an entry its events went by unseen cannot take a
-    /// later press.
-    pub(super) fn settle(&mut self, held: impl Fn(u16) -> bool) {
-        self.open.retain(|twin| held(twin.bound()));
+    /// Forgets what is known of the hotkeys on keys `held` says are up,
+    /// when `quiet` says, asked after the keys, that no input is queued:
+    /// with all input heard, no event of their press can still come, so
+    /// an entry its events went by unseen cannot take a later press. A
+    /// release queued before the keys were read keeps them.
+    pub(super) fn settle(&mut self, held: impl Fn(u16) -> bool, quiet: impl FnOnce() -> bool) {
+        let keep: Vec<bool> = self.open.iter().map(|twin| held(twin.bound())).collect();
+        if !quiet() {
+            return;
+        }
+        let mut keep = keep.into_iter();
+        self.open.retain(|_| keep.next().unwrap_or(true));
     }
 
     /// What `event` is heard as: a key known to be down for one hotkey is

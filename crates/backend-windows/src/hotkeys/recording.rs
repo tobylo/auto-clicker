@@ -164,10 +164,11 @@ impl Recording {
     }
 
     /// The input queued so far is heard: what is known of the hotkeys on
-    /// keys whose virtual key is up now is forgotten ([`Twins::settle`]).
-    pub(super) fn settle_twins(&mut self) {
+    /// keys whose virtual key is up now is forgotten, if `quiet`, asked
+    /// after, says no input came meanwhile ([`Twins::settle`]).
+    pub(super) fn settle_twins(&mut self, quiet: impl FnOnce() -> bool) {
         let held = |bound| Key::new(bound).and_then(virtual_key).is_some_and(down);
-        self.twins.settle(held);
+        self.twins.settle(held, quiet);
     }
 
     /// Input may have gone unheard: what it knew of the keys that set off

@@ -716,7 +716,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
         .unzip();
     ACTIVE.with_borrow_mut(|active| {
         if let Some(recording) = active.as_mut().and_then(|active| active.recording.as_mut()) {
-            recording.settle_twins();
+            recording.settle_twins(|| !input_queued());
         }
     });
     let action = ACTIVE.with_borrow(|active| {
