@@ -11,13 +11,21 @@
 //! hotkey says which it was, and if it was another, its events up to its
 //! release are heard as the bound key's too.
 //!
+//! What is known lives with the recording ([`Twins`]), so it ends with it:
+//! raw input reads the keyboard all through a recording, and a recording
+//! after it starts knowing nothing. Each hotkey delivered keeps its own
+//! entry until its key is known and up, so another hotkey in between
+//! changes nothing of it. A key the recording heard go down is its own
+//! until it comes up: its release is never taken for a hotkey's key.
+//!
 //! One case reads wrong: one of the other keys pressed afresh while the
 //! hotkey's own key is still held, before that key repeats, is taken for
-//! it.
+//! it; and so is one held since before the recording, let go of after the
+//! hotkey.
 
-/// What is known of the key that set off the last hotkey delivered.
+/// What is known of the key that set off one hotkey delivered.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum Twin {
+enum Twin {
     /// One of `set_off_by` went down at tick count `since` or after,
     /// heard as `bound`; which one, its first event will say.
     Unseen {
@@ -30,34 +38,76 @@ pub(super) enum Twin {
 }
 
 impl Twin {
-    /// What to wait for after a hotkey on `bound`, which the keys
-    /// `set_off_by` set off, was delivered at tick count `since`; `None`
-    /// when only `bound` sets it off.
-    pub(super) fn after(bound: u16, set_off_by: Vec<u16>, since: u32) -> Option<Twin> {
-        (set_off_by.iter().any(|&code| code != bound)).then_some(Twin::Unseen {
-            bound,
-            set_off_by,
-            since,
-        })
+    fn bound(&self) -> u16 {
+        match *self {
+            Twin::Unseen { bound, .. } | Twin::Down { bound, .. } => bound,
+        }
+    }
+
+    /// Whether an event of `code` at tick count `tick` is of this hotkey's
+    /// key, `down` being the keys the recording heard go down.
+    fn claims(&self, code: u16, tick: u32, down: &[u16]) -> bool {
+        match self {
+            Twin::Unseen {
+                set_off_by, since, ..
+            } => set_off_by.contains(&code) && !before(tick, *since) && !down.contains(&code),
+            Twin::Down { key, .. } => *key == code,
+        }
     }
 }
 
-/// What a key event of `code`, down or up, at tick count `tick`, is heard
-/// as by the recording, and what is known after it.
-pub(super) fn hear(twin: Option<Twin>, code: u16, down: bool, tick: u32) -> (u16, Option<Twin>) {
-    match twin {
-        Some(Twin::Unseen {
-            bound,
-            set_off_by,
-            since,
-        }) if set_off_by.contains(&code) && !before(tick, since) => match code == bound {
-            true => (code, None),
-            false => (bound, down.then_some(Twin::Down { key: code, bound })),
-        },
-        Some(Twin::Down { key, bound }) if key == code => {
-            (bound, down.then_some(Twin::Down { key, bound }))
+/// What a recording knows of the keys that set off the hotkeys delivered
+/// while it runs, and of the keys it heard go down.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Twins {
+    /// One per hotkey whose key is not known, or is known and down.
+    open: Vec<Twin>,
+    /// The keys heard go down as themselves and not yet up.
+    down: Vec<u16>,
+}
+
+impl Twins {
+    /// A hotkey on `bound`, which the keys `set_off_by` set off, was
+    /// delivered at tick count `since`: what was known of an earlier one
+    /// on the same key is replaced, and nothing is kept when only `bound`
+    /// sets it off.
+    pub(super) fn expect(&mut self, bound: u16, set_off_by: Vec<u16>, since: u32) {
+        self.open.retain(|twin| twin.bound() != bound);
+        if set_off_by.iter().any(|&code| code != bound) {
+            self.open.push(Twin::Unseen {
+                bound,
+                set_off_by,
+                since,
+            });
         }
-        other => (code, other),
+    }
+
+    /// What a key event of `code`, down or up, at tick count `tick`, is
+    /// heard as.
+    pub(super) fn hear(&mut self, code: u16, down: bool, tick: u32) -> u16 {
+        let claimed = self
+            .open
+            .iter()
+            .position(|twin| twin.claims(code, tick, &self.down));
+        let Some(at) = claimed else {
+            self.own(code, down);
+            return code;
+        };
+        let bound = self.open.remove(at).bound();
+        if code == bound {
+            self.own(code, down);
+        } else if down {
+            self.open.push(Twin::Down { key: code, bound });
+        }
+        bound
+    }
+
+    /// `code` went down or up as itself.
+    fn own(&mut self, code: u16, down: bool) {
+        self.down.retain(|&held| held != code);
+        if down {
+            self.down.push(code);
+        }
     }
 }
 
@@ -72,60 +122,107 @@ mod tests {
 
     const ENTER: u16 = 28;
     const KP_ENTER: u16 = 96;
+    const HOME: u16 = 102;
+    const KP7: u16 = 71;
     const A: u16 = 30;
 
-    fn unseen(since: u32) -> Option<Twin> {
-        Twin::after(ENTER, vec![ENTER, KP_ENTER], since)
+    fn after_enter(since: u32) -> Twins {
+        let mut twins = Twins::default();
+        twins.expect(ENTER, vec![ENTER, KP_ENTER], since);
+        twins
     }
 
-    /// Each event's code as heard, through the state from `start`.
-    fn heard(start: Option<Twin>, events: &[(u16, bool, u32)]) -> (Vec<u16>, Option<Twin>) {
-        let mut twin = start;
-        let mut codes = Vec::new();
-        for &(code, down, tick) in events {
-            let (as_, next) = hear(twin, code, down, tick);
-            codes.push(as_);
-            twin = next;
-        }
-        (codes, twin)
+    /// Each event's code as heard, through `twins`.
+    fn heard(twins: &mut Twins, events: &[(u16, bool, u32)]) -> Vec<u16> {
+        events
+            .iter()
+            .map(|&(code, down, tick)| twins.hear(code, down, tick))
+            .collect()
     }
 
     #[test]
     fn a_hotkey_only_its_own_key_sets_off_waits_for_nothing() {
-        assert_eq!(Twin::after(A, vec![A], 5), None);
+        let mut twins = Twins::default();
+        twins.expect(A, vec![A], 5);
+        assert_eq!(twins, Twins::default());
     }
 
     #[test]
     fn the_other_key_is_heard_as_the_bound_one_until_it_comes_up() {
+        let mut twins = after_enter(100);
         let events = [
             (A, true, 100),
             (KP_ENTER, true, 130),
+            (A, false, 140),
             (KP_ENTER, false, 150),
             (KP_ENTER, true, 400),
         ];
-        let (codes, left) = heard(unseen(100), &events);
-        // Its repeat and release as Enter's; once up, keypad Enter is itself.
-        assert_eq!(codes, [A, ENTER, ENTER, KP_ENTER]);
-        assert_eq!(left, None);
+        // Its repeat and release as Enter's, and only those; once up,
+        // keypad Enter is itself.
+        assert_eq!(heard(&mut twins, &events), [A, ENTER, A, ENTER, KP_ENTER]);
+        assert!(twins.open.is_empty());
     }
 
     #[test]
     fn the_bound_key_itself_settles_it_at_once() {
-        let events = [(ENTER, false, 120), (KP_ENTER, true, 130)];
-        let (codes, left) = heard(unseen(100), &events);
-        assert_eq!(codes, [ENTER, KP_ENTER]);
-        assert_eq!(left, None);
+        let mut twins = after_enter(100);
+        // In the hotkey's own tick.
+        let events = [(ENTER, false, 100), (KP_ENTER, true, 130)];
+        assert_eq!(heard(&mut twins, &events), [ENTER, KP_ENTER]);
+        assert!(twins.open.is_empty());
     }
 
     #[test]
     fn what_came_before_the_hotkey_is_itself() {
         // An earlier tap of keypad Enter, drained with the hotkey.
+        let mut twins = after_enter(100);
         let events = [(KP_ENTER, true, 90), (KP_ENTER, false, 95)];
-        let (codes, left) = heard(unseen(100), &events);
-        assert_eq!(codes, [KP_ENTER, KP_ENTER]);
-        assert_eq!(left, unseen(100));
+        assert_eq!(heard(&mut twins, &events), [KP_ENTER, KP_ENTER]);
+        assert_eq!(twins, after_enter(100));
         // Across the tick count's wrap.
         assert!(before(u32::MAX - 5, 3));
         assert!(!before(3, u32::MAX - 5));
+    }
+
+    #[test]
+    fn a_key_heard_down_before_the_hotkey_is_let_go_of_as_itself() {
+        // Keypad Enter went down in an earlier tick; its release comes in
+        // the hotkey's own tick, then the hotkey key's release.
+        let mut twins = Twins::default();
+        assert_eq!(twins.hear(KP_ENTER, true, 90), KP_ENTER);
+        twins.expect(ENTER, vec![ENTER, KP_ENTER], 100);
+        let events = [(KP_ENTER, false, 100), (ENTER, false, 120)];
+        assert_eq!(heard(&mut twins, &events), [KP_ENTER, ENTER]);
+        assert_eq!(twins, Twins::default());
+    }
+
+    #[test]
+    fn another_hotkey_in_between_leaves_the_first_ones_key_known() {
+        // Home's hotkey from keypad 7, then Enter's, while keypad 7 is held.
+        let mut twins = Twins::default();
+        twins.expect(HOME, vec![HOME, KP7], 100);
+        assert_eq!(twins.hear(KP7, true, 130), HOME);
+        twins.expect(ENTER, vec![ENTER, KP_ENTER], 200);
+        twins.expect(A, vec![A], 210);
+        let events = [(KP7, true, 230), (KP7, false, 250), (ENTER, false, 260)];
+        assert_eq!(heard(&mut twins, &events), [HOME, HOME, ENTER]);
+        assert_eq!(twins, Twins::default());
+        // Before its key is known, too.
+        twins.expect(HOME, vec![HOME, KP7], 300);
+        twins.expect(ENTER, vec![ENTER, KP_ENTER], 310);
+        let events = [(KP7, false, 320), (KP_ENTER, false, 330), (KP7, true, 400)];
+        assert_eq!(heard(&mut twins, &events), [HOME, ENTER, KP7]);
+    }
+
+    #[test]
+    fn the_same_hotkey_again_replaces_what_was_known_of_it() {
+        let mut twins = Twins::default();
+        twins.expect(HOME, vec![HOME, KP7], 100);
+        assert_eq!(twins.hear(KP7, true, 130), HOME);
+        // Its release went unheard; a new press of Home's hotkey.
+        twins.expect(HOME, vec![HOME, KP7], 500);
+        assert_eq!(twins.open.len(), 1);
+        assert_eq!(twins.hear(HOME, false, 520), HOME);
+        assert!(twins.open.is_empty());
     }
 }

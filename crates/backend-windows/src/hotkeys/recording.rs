@@ -38,6 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RI_MOUSE_WHEEL,
 };
 
+pub(super) use super::twin::Twins;
 use super::{down_as_break, layouts_give, moves, virtual_key};
 use crate::delivery::foreground_takes_input;
 use crate::output::keys::{self, Code};
@@ -105,9 +106,20 @@ pub(super) struct Recording {
     sink: RecordSink,
     /// The wheel's turn short of a whole notch.
     rest: i32,
+    /// What the next position is sent against.
+    mark: Mark,
+    /// What is known of the keys that set off hotkeys while it runs.
+    pub(super) twins: Twins,
+}
+
+/// What a position is sent against: the last one sent, and the user's
+/// last event, whose time the next position goes at.
+#[derive(Clone, Default)]
+pub(super) struct Mark {
     /// The last position sent, and the screens it was placed on.
     placed: Option<(Point, Arc<Layout>)>,
-    /// The tick count of the user's last event heard for it.
+    /// The tick count of the user's last event, since the pointer was last
+    /// read hidden.
     last_event: Option<u32>,
 }
 
@@ -125,8 +137,8 @@ impl Recording {
             id,
             sink,
             rest: 0,
-            placed: None,
-            last_event: None,
+            mark: Mark::default(),
+            twins: Twins::default(),
         })
     }
 
@@ -151,38 +163,18 @@ impl Recording {
         heard
     }
 
-    /// The tick count of the user's event before one at `tick`, the time
-    /// a position before that one goes at: `tick` itself before the first.
-    pub(super) fn event_before(&self, tick: u32) -> u32 {
-        self.last_event.unwrap_or(tick)
+    /// What the next position is sent against, as of now.
+    pub(super) fn mark(&self) -> Mark {
+        self.mark.clone()
     }
 
-    /// The user's event at `tick` was heard: the next one's position goes
-    /// at its time.
-    pub(super) fn followed_by(&mut self, tick: u32) {
-        self.last_event = Some(tick);
-    }
-
-    /// The position `read`, to go before the event being handled; `None`
-    /// where the last one sent was, unless `always`. A pointer that is
-    /// hidden or cannot be read (`None`) is forgotten, so the first read
-    /// after it is sent.
-    pub(super) fn place(&mut self, read: Option<Placed>, always: bool) -> Option<Heard> {
-        let Some(Placed { point, on }) = read else {
-            self.placed = None;
-            return None;
-        };
-        let same =
-            |(last, screens): &(Point, Arc<Layout>)| *last == point && Arc::ptr_eq(screens, &on);
-        if !always && self.placed.as_ref().is_some_and(same) {
-            return None;
-        }
-        self.placed = Some((point, Arc::clone(&on)));
-        Some(Heard::Position {
-            point,
-            by: PointerSource::Windows,
-            on,
-        })
+    /// The position `read` before the user's event at tick count `tick`,
+    /// and the tick count of the event before it, whose time it goes at
+    /// ([`Mark::place`]).
+    pub(super) fn place(&mut self, read: Option<Placed>, tick: u32) -> Option<(Heard, u32)> {
+        let before = self.mark.event_before(tick);
+        self.mark.followed_by(tick);
+        self.mark.place(read).map(|heard| (heard, before))
     }
 
     /// The whole notches a turn of the wheel by `by` makes, with what was
@@ -212,6 +204,50 @@ impl Recording {
             }
             other => other,
         }
+    }
+}
+
+impl Mark {
+    /// The tick count of the user's event before one at `tick`, the time
+    /// a position before that one goes at: `tick` itself before the first,
+    /// and after the pointer was read hidden, so that the first position
+    /// after it never covers the moves made while it was.
+    pub(super) fn event_before(&self, tick: u32) -> u32 {
+        self.last_event.unwrap_or(tick)
+    }
+
+    /// The user's event at `tick` was heard: the next one's position goes
+    /// at its time.
+    pub(super) fn followed_by(&mut self, tick: u32) {
+        self.last_event = Some(tick);
+    }
+
+    /// The position `point` on `on` was sent.
+    pub(super) fn sent(&mut self, point: Point, on: &Arc<Layout>) {
+        self.placed = Some((point, Arc::clone(on)));
+    }
+
+    /// The position `read`, to go before the event being handled; `None`
+    /// where the last one sent was. A pointer that is hidden or cannot be
+    /// read (`None`) is forgotten, with the event before it, so the first
+    /// read after it is sent, at its own event's time.
+    pub(super) fn place(&mut self, read: Option<Placed>) -> Option<Heard> {
+        let Some(Placed { point, on }) = read else {
+            self.placed = None;
+            self.last_event = None;
+            return None;
+        };
+        let same =
+            |(last, screens): &(Point, Arc<Layout>)| *last == point && Arc::ptr_eq(screens, &on);
+        if self.placed.as_ref().is_some_and(same) {
+            return None;
+        }
+        self.sent(point, &on);
+        Some(Heard::Position {
+            point,
+            by: PointerSource::Windows,
+            on,
+        })
     }
 }
 

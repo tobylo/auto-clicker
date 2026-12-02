@@ -40,8 +40,8 @@ fn recording() -> Recording {
         id: 1,
         sink,
         rest: 0,
-        placed: None,
-        last_event: None,
+        mark: Mark::default(),
+        twins: Twins::default(),
     }
 }
 
@@ -104,55 +104,68 @@ fn at(heard: Option<Heard>) -> Option<(u32, u32)> {
     }
 }
 
+fn one_screen() -> Arc<Layout> {
+    let rect = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    Arc::new(Layout::new(vec![Output::new(rect, 1000).unwrap()]).unwrap())
+}
+
 #[test]
 fn a_position_is_sent_when_it_changed_and_after_the_pointer_was_hidden() {
-    let one = || {
-        let rect = Rect {
-            x: 0,
-            y: 0,
-            width: 1920,
-            height: 1080,
-        };
-        Arc::new(Layout::new(vec![Output::new(rect, 1000).unwrap()]).unwrap())
-    };
-    let (screens, other) = (one(), one());
-    let mut recording = recording();
-    assert_eq!(
-        at(recording.place(read_at(5, 6, &screens), false)),
-        Some((5, 6))
-    );
-    // Where the last one was: not again, unless it must be.
-    assert_eq!(at(recording.place(read_at(5, 6, &screens), false)), None);
-    assert_eq!(
-        at(recording.place(read_at(5, 6, &screens), true)),
-        Some((5, 6))
-    );
-    assert_eq!(
-        at(recording.place(read_at(7, 6, &screens), false)),
-        Some((7, 6))
-    );
+    let (screens, other) = (one_screen(), one_screen());
+    let mut mark = Mark::default();
+    assert_eq!(at(mark.place(read_at(5, 6, &screens))), Some((5, 6)));
+    // Where the last one was: not again.
+    assert_eq!(at(mark.place(read_at(5, 6, &screens))), None);
+    assert_eq!(at(mark.place(read_at(7, 6, &screens))), Some((7, 6)));
     // The same point on screens read again goes with them.
-    assert_eq!(
-        at(recording.place(read_at(7, 6, &other), false)),
-        Some((7, 6))
-    );
+    assert_eq!(at(mark.place(read_at(7, 6, &other))), Some((7, 6)));
     // Hidden: none, and the next shown goes even where the last one was.
-    assert_eq!(at(recording.place(None, false)), None);
-    assert_eq!(
-        at(recording.place(read_at(7, 6, &other), false)),
-        Some((7, 6))
-    );
+    assert_eq!(at(mark.place(None)), None);
+    assert_eq!(at(mark.place(read_at(7, 6, &other))), Some((7, 6)));
+    // One sent by another path counts as the last.
+    mark.sent(Point { x: 1, y: 1 }, &other);
+    assert_eq!(at(mark.place(read_at(1, 1, &other))), None);
 }
 
 #[test]
 fn a_position_goes_at_the_time_of_the_event_before_its_own() {
+    let screens = one_screen();
     let mut recording = recording();
+    let before = |placed: Option<(Heard, u32)>| placed.map(|(_, before)| before);
     // The first: at its own event's time.
-    assert_eq!(recording.event_before(500), 500);
-    recording.followed_by(500);
-    assert_eq!(recording.event_before(530), 500);
-    recording.followed_by(530);
-    assert_eq!(recording.event_before(900), 530);
+    assert_eq!(
+        before(recording.place(read_at(1, 1, &screens), 500)),
+        Some(500)
+    );
+    assert_eq!(
+        before(recording.place(read_at(2, 1, &screens), 530)),
+        Some(500)
+    );
+    // Unchanged, so nothing sent, but its event still counts.
+    assert_eq!(before(recording.place(read_at(2, 1, &screens), 560)), None);
+    assert_eq!(
+        before(recording.place(read_at(3, 1, &screens), 900)),
+        Some(560)
+    );
+}
+
+#[test]
+fn the_first_position_after_the_pointer_was_hidden_goes_at_its_own_event() {
+    // So it never covers a move made while the pointer was hidden.
+    let screens = one_screen();
+    let mut recording = recording();
+    assert!(recording.place(read_at(1, 1, &screens), 500).is_some());
+    // A move while hidden, then the pointer shows again much later.
+    assert!(recording.place(None, 530).is_none());
+    let (_, before) = recording.place(read_at(1, 1, &screens), 2_000).unwrap();
+    assert_eq!(before, 2_000);
+    let (_, before) = recording.place(read_at(4, 1, &screens), 2_030).unwrap();
+    assert_eq!(before, 2_000);
 }
 
 #[test]

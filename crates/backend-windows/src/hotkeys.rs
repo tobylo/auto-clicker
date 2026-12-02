@@ -65,7 +65,6 @@ mod twin;
 use place::Spot;
 use recording::Recording;
 pub use recording::{RecordSink, Recorded};
-use twin::Twin;
 
 /// Posted when the slot changed: the thread reads it.
 const WM_HOTKEYS_CHANGED: u32 = WM_APP + 5;
@@ -268,9 +267,6 @@ struct Active {
     reserved: Option<rebind::Reserved>,
     /// The last proposal answered: each is answered once.
     proposed: Option<u64>,
-    /// Which key set off the last hotkey Windows delivered, while that is
-    /// not known or that key is down ([`twin`]).
-    twin: Option<Twin>,
 }
 
 /// What a step on the active hotkeys says, in order.
@@ -655,9 +651,7 @@ pub(crate) fn end(hwnd: HWND) {
 /// and a recording reads what the user holds again.
 pub(crate) fn session_changed(hwnd: HWND) {
     let mut sent = with_active(hwnd, |active, keyboard| {
-        // A key's release may have gone unheard.
-        active.twin = None;
-        reread(active);
+        keys_unheard(active);
         hotkeys(active.registered.session_changed(keyboard))
     });
     sent.extend(owed_reread(hwnd));
@@ -716,6 +710,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     let fired_at = unsafe { GetMessageTime() }.cast_unsigned();
     let fired_place = pointer::message_place();
     expect_its_key(id, fired_at);
+    let mark = ACTIVE.with_borrow(|active| Some(active.as_ref()?.recording.as_ref()?.mark()));
     let (mut sent, mut times): (Vec<Sent>, Vec<u32>) = drain_timed(hwnd)
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
@@ -754,8 +749,9 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
         place_firing(&mut sent, &times, firing);
     }
     sent.extend(fired);
-    if action == Some(Action::ToggleRecording) {
-        read_before_the_stop(hwnd, &mut sent);
+    if let (Some(Action::ToggleRecording), Some(mark)) = (action, mark) {
+        let read = pointer::read(PLACE.get());
+        read_before_the_stop(&mut sent, mark, read, TICK.get());
     }
     // After the press that fired: the hotkey's key is down, and the
     // recording never heard it go down otherwise.
@@ -765,26 +761,36 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
 
 /// The pointer's position once more before the press that stops the
 /// recording, so its last move has one (#117): where the `WM_HOTKEY` says
-/// the pointer was as the hotkey went down. It is sent even where the
-/// last position was, which may have gone after the press, where the
-/// recording no longer takes it.
-fn read_before_the_stop(hwnd: HWND, sent: &mut Vec<Sent>) {
+/// the pointer was as the hotkey went down (`read`, at tick count `tick`).
+/// It is sent against `mark`, the recording's as it was before the drain,
+/// brought up to the press with what goes before it: what the drain heard
+/// after the press does not count, since the recording takes nothing
+/// after its stop.
+fn read_before_the_stop(
+    sent: &mut Vec<Sent>,
+    mut mark: recording::Mark,
+    read: Option<pointer::Placed>,
+    tick: u32,
+) {
     let Some(press) = before_the_stop(sent) else {
         return;
     };
-    let read = with_active(hwnd, |active, _| match &mut active.recording {
-        Some(recording) => {
-            let before = recording.event_before(TICK.get());
-            let placed = recording.place(pointer::read(PLACE.get()), true);
-            placed
-                .map(|heard| Said::Position(heard, before))
-                .into_iter()
-                .collect()
+    let Sent::Heard(sink, id, _, _) = &sent[press] else {
+        return;
+    };
+    let (sink, id) = (Arc::clone(sink), *id);
+    for one in &sent[..press] {
+        match one {
+            Sent::Heard(_, of, Heard::Position { point, on, .. }, _) if *of == id => {
+                mark.sent(*point, on);
+            }
+            Sent::Heard(_, of, _, At::Tick(tick)) if *of == id => mark.followed_by(*tick),
+            _ => {}
         }
-        None => Vec::new(),
-    });
-    for (offset, one) in read.into_iter().enumerate() {
-        sent.insert(press.saturating_add(offset), one);
+    }
+    let before = mark.event_before(tick);
+    if let Some(heard) = mark.place(read) {
+        sent.insert(press, Sent::Heard(sink, id, heard, At::After(before)));
     }
 }
 
@@ -795,9 +801,9 @@ fn before_the_stop(sent: &[Sent]) -> Option<usize> {
     sent.iter().position(|one| one.firing() == stop)
 }
 
-/// A hotkey of `id` was delivered at tick count `since`: the key that set
-/// it off is heard as its bound key from then on ([`twin`]), the raw input
-/// drained with it included.
+/// A hotkey of `id` was delivered at tick count `since`: while a recording
+/// runs, the key that set it off is heard as its bound key from then on
+/// ([`twin`]), the raw input drained with it included.
 fn expect_its_key(id: WPARAM, since: u32) {
     ACTIVE.with_borrow_mut(|active| {
         let Some(active) = active.as_mut() else {
@@ -810,9 +816,12 @@ fn expect_its_key(id: WPARAM, since: u32) {
         else {
             return;
         };
+        let Some(recording) = active.recording.as_mut() else {
+            return;
+        };
         let key = active.bindings.binding(action).key();
         let set_off_by = set_off_here(key).iter().map(|key| key.code()).collect();
-        active.twin = Twin::after(key.code(), set_off_by, since);
+        recording.twins.expect(key.code(), set_off_by, since);
     });
 }
 
@@ -924,8 +933,7 @@ fn heard(hwnd: HWND, lparam: LPARAM) -> Vec<Sent> {
         Ok(None) => return Vec::new(),
         Err(Unread) => {
             return with_active(hwnd, |active, _| {
-                active.twin = None;
-                reread(active);
+                keys_unheard(active);
                 Vec::new()
             });
         }
@@ -963,13 +971,20 @@ fn position_before(active: &mut Active) -> Vec<Said> {
     let Some(recording) = &mut active.recording else {
         return Vec::new();
     };
-    let before = recording.event_before(TICK.get());
-    recording.followed_by(TICK.get());
-    let placed = recording.place(pointer::read(PLACE.get()), false);
+    let placed = recording.place(pointer::read(PLACE.get()), TICK.get());
     placed
-        .map(|heard| Said::Position(heard, before))
+        .map(|(heard, before)| Said::Position(heard, before))
         .into_iter()
         .collect()
+}
+
+/// Key events may have gone unheard: what the recording knew of the keys
+/// that set off hotkeys is forgotten, and what the user holds read again.
+fn keys_unheard(active: &mut Active) {
+    if let Some(recording) = active.recording.as_mut() {
+        recording.twins = recording::Twins::default();
+    }
+    reread(active);
 }
 
 /// What the user holds is to be read again for the recording, if one
@@ -1018,8 +1033,10 @@ fn key_input(active: &mut Active, key: &RawKey, keyboard: &mut RawKeyboard<'_>) 
         reread(active);
         return hotkeys(active.registered.own_release(code, keyboard));
     }
-    let (heard_as, twin) = twin::hear(active.twin.take(), code, down, TICK.get());
-    active.twin = twin;
+    let heard_as = match &mut active.recording {
+        Some(recording) => recording.twins.hear(code, down, TICK.get()),
+        None => code,
+    };
     let events = active.registered.key(code, down, keyboard);
     let fires = down
         && events
@@ -1156,7 +1173,6 @@ fn register(hwnd: HWND, wish: &Wish) -> Active {
         recording: None,
         reserved: None,
         proposed: None,
-        twin: None,
     }
 }
 

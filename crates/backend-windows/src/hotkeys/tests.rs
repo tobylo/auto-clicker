@@ -491,6 +491,78 @@ fn the_stop_reads_once_more_right_before_its_press() {
     assert_eq!(before_the_stop(&[heard_motion()]), None);
 }
 
+#[test]
+fn the_stop_reads_against_what_went_before_its_press_alone() {
+    use auto_clicker_core::recording::{Layout, Output, Point, PointerSource, Rect};
+
+    use crate::pointer::Placed;
+
+    let rect = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    let screens = Arc::new(Layout::new(vec![Output::new(rect, 1000).unwrap()]).unwrap());
+    let point = |x| Point { x, y: 1 };
+    let read = |x| {
+        Some(Placed {
+            point: point(x),
+            on: Arc::clone(&screens),
+        })
+    };
+    let nowhere: RecordSink = Arc::new(|_, _| {});
+    let position = |x, after| {
+        let on = Arc::clone(&screens);
+        let heard = Heard::Position {
+            point: point(x),
+            by: PointerSource::Windows,
+            on,
+        };
+        Sent::Heard(Arc::clone(&nowhere), 1, heard, At::After(after))
+    };
+    let stop = Action::ToggleRecording;
+    // Drained with the stop: a move to 5 before its press, and its key's
+    // release a tick later, before which the pointer was at 9.
+    let drained = || {
+        vec![
+            position(5, 90),
+            heard_key(30, true, None, 100),
+            heard_key(64, true, Some(stop), 150),
+            position(9, 100),
+            heard_key(64, false, None, 200),
+        ]
+    };
+    let before_the_press = |sent: &[Sent]| match &sent[2] {
+        Sent::Heard(_, _, Heard::Position { point, .. }, At::After(after)) => {
+            Some((*point, *after))
+        }
+        _ => None,
+    };
+    // Where the pointer was before the press: not sent again, though it
+    // was not the last position drained.
+    let mut sent = drained();
+    read_before_the_stop(&mut sent, recording::Mark::default(), read(5), 150);
+    assert_eq!(sent.len(), 5);
+    // Elsewhere: right before the press, after the last event before it.
+    let mut sent = drained();
+    read_before_the_stop(&mut sent, recording::Mark::default(), read(7), 150);
+    assert_eq!(before_the_press(&sent), Some((point(7), 100)));
+    // Nothing drained before the press: against the recording as it was.
+    let mut mark = recording::Mark::default();
+    mark.followed_by(80);
+    mark.sent(point(7), &screens);
+    let mut sent = vec![heard_key(64, true, Some(stop), 150)];
+    read_before_the_stop(&mut sent, mark.clone(), read(7), 150);
+    assert_eq!(sent.len(), 1);
+    read_before_the_stop(&mut sent, mark, read(8), 150);
+    assert!(matches!(sent[0], Sent::Heard(_, _, _, At::After(80))));
+    // Hidden: nothing.
+    let mut sent = drained();
+    read_before_the_stop(&mut sent, recording::Mark::default(), None, 150);
+    assert_eq!(sent.len(), 5);
+}
+
 /// A key the recording heard at `tick`, sent nowhere; firing `action` when
 /// given.
 fn heard_key(code: u16, pressed: bool, fired: Option<Action>, tick: u32) -> Sent {
