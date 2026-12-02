@@ -784,11 +784,14 @@ fn read_before_the_stop(sent: &mut Vec<Sent>, read: Option<pointer::Placed>) {
     sent.insert(press, one);
 }
 
-/// Where the read before the stop goes among `sent`: before the press that
-/// stops the recording, if one is there.
+/// Where the read before the stop goes among `sent`: before the last press
+/// of the recording hotkey, if one is there. The hotkey's own press goes
+/// by its time, after one raw input fired earlier, which stopped the
+/// recording already: a read before the later press is then after the
+/// stop, where the recording takes nothing.
 fn before_the_stop(sent: &[Sent]) -> Option<usize> {
     let stop = Some(Action::ToggleRecording);
-    sent.iter().position(|one| one.firing() == stop)
+    sent.iter().rposition(|one| one.firing() == stop)
 }
 
 /// A hotkey of `id` was delivered at tick count `since`: while a recording

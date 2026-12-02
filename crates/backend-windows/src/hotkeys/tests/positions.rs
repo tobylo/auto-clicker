@@ -53,6 +53,10 @@ fn the_stop_reads_once_more_right_before_its_press() {
     // Wherever the press was placed among what was drained with it.
     let sent = [press(), heard_motion(), key(), fired_event(stop)];
     assert_eq!(before_the_stop(&sent), Some(0));
+    // An earlier stop from raw input, its release, then the hotkey's own
+    // press: before the hotkey's.
+    let sent = [press(), key(), heard_motion(), press(), fired_event(stop)];
+    assert_eq!(before_the_stop(&sent), Some(3));
     // Another hotkey's press, or none: no stop.
     let other = [
         heard_motion(),
