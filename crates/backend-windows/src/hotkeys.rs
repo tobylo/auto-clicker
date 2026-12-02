@@ -43,7 +43,7 @@ use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayoutList, HKL, MAPVK_VSC_TO_VK_EX, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyExW, RegisterHotKey,
+    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MapVirtualKeyExW, RegisterHotKey, VK_CANCEL,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, EVENT_SYSTEM_DESKTOPSWITCH, GIDC_REMOVAL, GetMessageTime, GetQueueStatus, MSG,
@@ -60,10 +60,12 @@ use crate::watchdog::Table;
 mod place;
 mod rebind;
 mod recording;
+mod twin;
 
 use place::Spot;
 use recording::Recording;
 pub use recording::{RecordSink, Recorded};
+use twin::Twin;
 
 /// Posted when the slot changed: the thread reads it.
 const WM_HOTKEYS_CHANGED: u32 = WM_APP + 5;
@@ -266,6 +268,9 @@ struct Active {
     reserved: Option<rebind::Reserved>,
     /// The last proposal answered: each is answered once.
     proposed: Option<u64>,
+    /// Which key set off the last hotkey Windows delivered, while that is
+    /// not known or that key is down ([`twin`]).
+    twin: Option<Twin>,
 }
 
 /// What a step on the active hotkeys says, in order.
@@ -650,6 +655,8 @@ pub(crate) fn end(hwnd: HWND) {
 /// and a recording reads what the user holds again.
 pub(crate) fn session_changed(hwnd: HWND) {
     let mut sent = with_active(hwnd, |active, keyboard| {
+        // A key's release may have gone unheard.
+        active.twin = None;
         reread(active);
         hotkeys(active.registered.session_changed(keyboard))
     });
@@ -708,6 +715,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     // the WM_HOTKEY, read before the drain takes others.
     let fired_at = unsafe { GetMessageTime() }.cast_unsigned();
     let fired_place = pointer::message_place();
+    expect_its_key(id, fired_at);
     let (mut sent, mut times): (Vec<Sent>, Vec<u32>) = drain_timed(hwnd)
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
@@ -785,6 +793,27 @@ fn read_before_the_stop(hwnd: HWND, sent: &mut Vec<Sent>) {
 fn before_the_stop(sent: &[Sent]) -> Option<usize> {
     let stop = Some(Action::ToggleRecording);
     sent.iter().position(|one| one.firing() == stop)
+}
+
+/// A hotkey of `id` was delivered at tick count `since`: the key that set
+/// it off is heard as its bound key from then on ([`twin`]), the raw input
+/// drained with it included.
+fn expect_its_key(id: WPARAM, since: u32) {
+    ACTIVE.with_borrow_mut(|active| {
+        let Some(active) = active.as_mut() else {
+            return;
+        };
+        let Some(&(_, action)) = active
+            .ids
+            .iter()
+            .find(|&&(registered, _)| usize::try_from(registered).ok() == Some(id))
+        else {
+            return;
+        };
+        let key = active.bindings.binding(action).key();
+        let set_off_by = set_off_here(key).iter().map(|key| key.code()).collect();
+        active.twin = Twin::after(key.code(), set_off_by, since);
+    });
 }
 
 /// The recording's press of `action` alone: its key repeating while the
@@ -895,6 +924,7 @@ fn heard(hwnd: HWND, lparam: LPARAM) -> Vec<Sent> {
         Ok(None) => return Vec::new(),
         Err(Unread) => {
             return with_active(hwnd, |active, _| {
+                active.twin = None;
                 reread(active);
                 Vec::new()
             });
@@ -988,17 +1018,19 @@ fn key_input(active: &mut Active, key: &RawKey, keyboard: &mut RawKeyboard<'_>) 
         reread(active);
         return hotkeys(active.registered.own_release(code, keyboard));
     }
+    let (heard_as, twin) = twin::hear(active.twin.take(), code, down, TICK.get());
+    active.twin = twin;
     let events = active.registered.key(code, down, keyboard);
     let fires = down
         && events
             .iter()
             .any(|event| matches!(event, HotkeyEvent::Fired(_)));
     if fires {
-        return active.fired(events, Some(code));
+        return active.fired(events, Some(heard_as));
     }
     let mut said = Vec::new();
     if active.recording.is_some() {
-        said.push(Said::Heard(Heard::Key(KeyInput::new(code, down))));
+        said.push(Said::Heard(Heard::Key(KeyInput::new(heard_as, down))));
     }
     said.extend(hotkeys(events));
     said
@@ -1124,29 +1156,20 @@ fn register(hwnd: HWND, wish: &Wish) -> Active {
         recording: None,
         reserved: None,
         proposed: None,
+        twin: None,
     }
 }
 
-/// Keys Windows reports in raw input otherwise than they are sent, which
-/// WN09c measures before reading them back: SysRq (Alt+PrintScreen comes as
-/// plain 0x54), Pause (Ctrl+Pause comes as Break), Hangeul and Hanja. A
-/// hotkey on one could not be stopped behind a game that turns hotkeys
-/// off, so it is not registered yet.
-const READ_BACK_LATER: [u16; 4] = [99, 119, 122, 123];
-
-/// Why `binding` is not registered yet, if it is not.
+/// Why `binding` is not registered yet, if it is not: raw input would
+/// match its stop on this thread's layout alone, and a game with another
+/// layout in front turns the hotkey off (WN10 matches across layouts).
+///
+/// Every key a binding can name reads back as itself, Alt+PrintScreen and
+/// Ctrl+Pause included (WN09c). Hangeul and Hanja, whose codes from a real
+/// keyboard could not be measured, have no name, so no binding names them.
 fn not_yet(binding: Binding) -> Option<NotRegistered> {
-    let why = if READ_BACK_LATER.contains(&binding.key().code()) {
-        "its key cannot be read back on Windows yet"
-    } else if moves(&layouts_give(binding.key())) {
-        // Raw input would match its stop on this thread's layout alone, and
-        // a game with another layout in front turns the hotkey off (WN10
-        // matches across layouts).
-        "its key is another key on one of your keyboard layouts"
-    } else {
-        return None;
-    };
-    Some(NotRegistered::Failed(why.to_owned().into()))
+    let why = "its key is another key on one of your keyboard layouts";
+    moves(&layouts_give(binding.key())).then(|| NotRegistered::Failed(why.to_owned().into()))
 }
 
 /// The virtual key each installed layout, and this thread's, gives `key`.
@@ -1194,12 +1217,33 @@ fn register_one(hwnd: HWND, id: i32, binding: Binding) -> Result<(), NotRegister
 /// keypad Enter) are one hotkey to Windows. `None` for a key without a
 /// virtual key.
 fn combination(binding: Binding) -> Option<(u32, u32)> {
-    let vk = virtual_key(binding.key())?;
+    let vk = held_as(binding).or_else(|| virtual_key(binding.key()))?;
     let modifiers = binding
         .modifiers()
         .iter()
         .fold(MOD_NOREPEAT, |all, modifier| all | modifier_flag(modifier));
     Some((modifiers, u32::from(vk)))
+}
+
+/// The virtual key a keyboard gives `binding`'s key while its modifiers
+/// are down, where that is not the key's own: Pause with Ctrl is Break
+/// (`VK_CANCEL`), as measured in the WN01 VM, and a hotkey on Ctrl and
+/// `VK_PAUSE` never fires from a keyboard.
+fn held_as(binding: Binding) -> Option<u16> {
+    let ctrl = binding.modifiers().contains(Modifier::Ctrl);
+    (ctrl && binding.key().code() == PAUSE).then_some(VK_CANCEL)
+}
+
+/// Pause's code.
+const PAUSE: u16 = 119;
+
+/// Whether the key state says `key` is down under a virtual key other than
+/// `virtual_key` gives it: Pause under Break's while Ctrl is down. A
+/// keypad key's number, under NumLock, is the recording's to read.
+#[allow(unsafe_code)]
+fn down_as_break(key: Key) -> bool {
+    // SAFETY: plain call. The high bit says the key is down.
+    key.code() == PAUSE && unsafe { GetAsyncKeyState(i32::from(VK_CANCEL)) < 0 }
 }
 
 fn modifier_flag(modifier: Modifier) -> u32 {
@@ -1320,7 +1364,7 @@ impl Keyboard for RawKeyboard<'_> {
             return false;
         };
         // SAFETY: plain call. The high bit says the key is down.
-        let down = unsafe { GetAsyncKeyState(i32::from(vk)) < 0 };
+        let down = unsafe { GetAsyncKeyState(i32::from(vk)) < 0 } || down_as_break(key);
         // Asked after the state: the program marks a key before it presses
         // it. A release it sent that the state does not show yet is caught
         // by its marked event coming up.

@@ -107,6 +107,11 @@ fn a_recording_by_hotkey_keeps_the_users_clicks_and_keys_and_leaves_its_hotkey_o
     }
 }
 
+/// A move by (`x`, `y`) counts.
+fn by(x: i32, y: i32) -> desktop::Point {
+    desktop::Point { x, y }
+}
+
 /// The left button-ups the test's windows heard after the first `since`.
 fn clicked_since(since: usize) -> Vec<desktop::Point> {
     desktop::Front::left_ups_at().split_off(since)
@@ -136,7 +141,7 @@ fn a_recording_replays_to_the_same_clicks_at_the_same_places() {
     // Moves as a mouse makes them, then a click where they left the
     // pointer, with no motion of its own.
     for _ in 0..3 {
-        desktop::move_by(30, 10).unwrap();
+        desktop::move_by(by(30, 10)).unwrap();
         sleep(Duration::from_millis(30));
     }
     sleep(Duration::from_millis(200));
@@ -144,13 +149,13 @@ fn a_recording_replays_to_the_same_clicks_at_the_same_places() {
     sleep(Duration::from_millis(200));
     // More moves, and a click whose press comes with a move.
     for _ in 0..2 {
-        desktop::move_by(40, 30).unwrap();
+        desktop::move_by(by(40, 30)).unwrap();
         sleep(Duration::from_millis(30));
     }
-    desktop::click_moving(25, 15).unwrap();
+    desktop::click_moving(by(25, 15)).unwrap();
     sleep(Duration::from_millis(200));
     // A last move, which only the stop's read places.
-    desktop::move_by(-60, 40).unwrap();
+    desktop::move_by(by(-60, 40)).unwrap();
     sleep(Duration::from_millis(200));
     let ended_at = desktop::pointer().unwrap();
     let clicked = clicked_since(since);
@@ -196,15 +201,7 @@ fn no_position_is_recorded_while_the_pointer_is_hidden() {
     // window that hides it, as a game holding it does, they have none.
     for hiding in [false, true] {
         let front = match hiding {
-            true => {
-                let front = desktop::Front::open_hiding().unwrap();
-                sleep(REOPEN);
-                desktop::click(front.area().centre(), desktop::Button::Left).unwrap();
-                wait_for("the hiding window in front", || {
-                    front.in_front().then_some(())
-                });
-                front
-            }
+            true => hiding_in_front(),
             false => in_front(false),
         };
         combination(F7);
@@ -213,10 +210,10 @@ fn no_position_is_recorded_while_the_pointer_is_hidden() {
         popup_once(pid, icon, |text| titled(text, "recording", "spelar in"));
         desktop::move_pointer(front.area().centre()).unwrap();
         for _ in 0..4 {
-            desktop::move_by(20, 10).unwrap();
+            desktop::move_by(by(20, 10)).unwrap();
             sleep(Duration::from_millis(30));
         }
-        desktop::click_moving(5, 5).unwrap();
+        desktop::click_moving(by(5, 5)).unwrap();
         sleep(Duration::from_millis(200));
         combination(F7);
         let recording = wait_for("the recording saved", || saved(&home).pop());
@@ -227,13 +224,34 @@ fn no_position_is_recorded_while_the_pointer_is_hidden() {
         // where it was then is a position like any other.
         let over_the_window = &recording[recording.find(r#""move""#).unwrap()..];
         assert_eq!(over_the_window.contains(r#""at""#), !hiding, "{recording}");
-        for file in std::fs::read_dir(home.0.join(r"local\auto-clicker\recordings")).unwrap() {
-            let path = file.unwrap().path();
-            if path.file_name().and_then(|name| name.to_str()) != Some(HELD_F13) {
-                std::fs::remove_file(path).unwrap();
-            }
-        }
+        forget_recordings(&home);
         drop(front);
     }
     drop(home);
+}
+
+/// A window of the test's own that hides the pointer, clicked so it is in
+/// front.
+fn hiding_in_front() -> desktop::Front {
+    let front = desktop::Front::open_hiding().unwrap();
+    sleep(REOPEN);
+    desktop::click(front.area().centre(), desktop::Button::Left).unwrap();
+    wait_for("the hiding window in front", || {
+        front.in_front().then_some(())
+    });
+    front
+}
+
+/// Removes the recordings the daemon saved, but the one [`with_hotkeys`]
+/// put there.
+fn forget_recordings(home: &Home) {
+    let recordings = home.0.join(r"local\auto-clicker\recordings");
+    let saved = std::fs::read_dir(recordings)
+        .unwrap()
+        .map(|file| file.unwrap().path());
+    for path in
+        saved.filter(|path| path.file_name().and_then(|name| name.to_str()) != Some(HELD_F13))
+    {
+        std::fs::remove_file(path).unwrap();
+    }
 }

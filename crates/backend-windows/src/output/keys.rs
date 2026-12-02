@@ -216,6 +216,13 @@ const NUMLOCK: u16 = 69;
 /// Pause's code.
 const PAUSE: u16 = 119;
 
+/// What Windows reports for a key otherwise than it is sent, and the key
+/// it is: as measured in the WN01 VM (build 26300.9974) from a keyboard,
+/// Alt+PrintScreen comes as a plain 0x54 (SysRq is sent as `E0 37`), and
+/// Ctrl+Pause as Break, `E0 46` with `VK_CANCEL` (Pause is sent by
+/// `VK_PAUSE`). Neither scan code is another key's.
+const RECEIVED_AS: &[(Code, u16)] = &[(plain(0x54), 99), (extended(0x46), PAUSE)];
+
 /// What to send Windows for `key`, or `None` for a key Windows has none for.
 pub(crate) fn code(key: Key) -> Option<Code> {
     TABLE
@@ -232,15 +239,18 @@ pub(crate) fn sendable() -> impl Iterator<Item = Key> {
 /// The key Windows reports as `scan`, `extended` and `virtual_key` (as a
 /// window message or a hook gives them), or `None` for one the table lacks.
 /// Pause is read by its virtual key, which Windows reports with scan code
-/// 0x45, NumLock's. For reading keys back: hotkeys (WN08) and recording
-/// (WN09b).
+/// 0x45, NumLock's; Alt+PrintScreen and Ctrl+Pause by what Windows reports
+/// for them ([`RECEIVED_AS`]). For reading keys back: hotkeys (WN08),
+/// recording (WN09b) and the settings window's capture (WN10).
 pub fn key(scan: u8, extended: bool, virtual_key: u16) -> Option<Key> {
+    let received = Code::Scan { scan, extended };
     let code = if virtual_key == VK_PAUSE {
         PAUSE
     } else if scan == 0x45 {
         NUMLOCK
+    } else if let Some(&(_, code)) = RECEIVED_AS.iter().find(|&&(as_, _)| as_ == received) {
+        code
     } else {
-        let received = Code::Scan { scan, extended };
         TABLE
             .iter()
             .find(|&&(code, sent)| sent == received && !SHADOWED.contains(&code))?

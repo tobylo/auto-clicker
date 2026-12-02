@@ -11,7 +11,7 @@
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{UnregisterHotKey, VK_PAUSE, VK_SNAPSHOT};
 use windows_sys::Win32::UI::Input::{GetRegisteredRawInputDevices, RAWINPUTDEVICE};
 
 use super::*;
@@ -225,7 +225,7 @@ fn a_hotkey_is_set_off_by_every_key_windows_gives_its_virtual_key() {
 
 /// Lets go of these keys (by scan code) when dropped, so a test that fails
 /// leaves nothing down.
-pub(super) struct LetGo<'a>(&'a [u16]);
+pub(super) struct LetGo<'a>(pub(super) &'a [u16]);
 
 impl Drop for LetGo<'_> {
     fn drop(&mut self) {
@@ -295,6 +295,47 @@ fn a_tap_seen_both_ways_while_stops_are_read_fires_once() {
 
 #[test]
 #[ignore = "registers hotkeys and presses keys, which needs a desktop: run in the WN01 VM through `vm run`"]
+fn hotkeys_on_alt_printscreen_and_ctrl_pause_fire_from_a_keyboards_codes() {
+    use crate::desktop::keys;
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let (thread, _) = started();
+    let (sink, received) = sink();
+    let bindings = Bindings {
+        toggle_clicking: binding("Ctrl+Alt+Shift+Pause"),
+        toggle_recording: binding("Alt+SysRq"),
+        ..rare()
+    };
+    let reading = thread.remote().read_hotkeys(bindings, own(), sink).unwrap();
+    next(&received);
+    assert_eq!(
+        next(&received),
+        HotkeyEvent::Status(HotkeyStatus::Available)
+    );
+    let _up = LetGo(&[0x1d, 0x38, 0x2a]);
+    // Break (E0 46) under Ctrl, Alt and Shift, as a keyboard sends it.
+    keys(&[(0x1d, true), (0x38, true), (0x2a, true)]).unwrap();
+    crate::desktop::key(0x46, true, true).unwrap();
+    crate::desktop::key(0x46, true, false).unwrap();
+    keys(&[(0x2a, false), (0x38, false), (0x1d, false)]).unwrap();
+    // PrintScreen as 0x54 under Alt.
+    keys(&[(0x38, true), (0x54, true), (0x54, false), (0x38, false)]).unwrap();
+    let fired: Vec<_> = arrived(&received, Duration::from_millis(500))
+        .into_iter()
+        .filter(|event| matches!(event, HotkeyEvent::Fired(_)))
+        .collect();
+    assert_eq!(
+        fired,
+        [
+            HotkeyEvent::Fired(Action::ToggleClicking),
+            HotkeyEvent::Fired(Action::ToggleRecording)
+        ]
+    );
+    drop(reading);
+    thread.quit_and_join(JOIN).unwrap();
+}
+
+#[test]
+#[ignore = "registers hotkeys and presses keys, which needs a desktop: run in the WN01 VM through `vm run`"]
 fn releases_queued_before_a_hotkey_go_first_however_many() {
     use crate::desktop::keys;
     const MODIFIERS: [u16; 3] = [0x1d, 0x38, 0x2a];
@@ -337,11 +378,30 @@ fn releases_queued_before_a_hotkey_go_first_however_many() {
 }
 
 #[test]
-fn a_hotkey_on_a_key_raw_input_reports_otherwise_is_not_registered_yet() {
-    for text in ["Ctrl+Alt+SysRq", "Ctrl+Shift+Pause"] {
-        assert!(not_yet(binding(text)).is_some(), "{text}");
+fn a_hotkey_is_registered_on_any_key_a_binding_names_and_none_names_hangeul_or_hanja() {
+    for text in ["Ctrl+Alt+SysRq", "Ctrl+Shift+Pause", "Ctrl+Shift+F6"] {
+        assert_eq!(not_yet(binding(text)), None, "{text}");
     }
-    assert_eq!(not_yet(binding("Ctrl+Shift+F6")), None);
+    // Hangeul and Hanja, whose codes from a keyboard are not measured.
+    for code in [122, 123] {
+        let key = Key::new(code).unwrap();
+        let ctrl = auto_clicker_core::hotkeys::Modifiers::default().with(Modifier::Ctrl);
+        assert_eq!(Binding::new(ctrl, key), None);
+    }
+}
+
+#[test]
+fn ctrl_and_pause_is_registered_as_break() {
+    let cases = [
+        ("Ctrl+Pause", VK_CANCEL),
+        ("Ctrl+Shift+Pause", VK_CANCEL),
+        ("Shift+Pause", VK_PAUSE),
+        ("Alt+SysRq", VK_SNAPSHOT),
+    ];
+    for (text, vk) in cases {
+        let registered = combination(binding(text)).map(|(_, vk)| vk);
+        assert_eq!(registered, Some(u32::from(vk)), "{text}");
+    }
 }
 
 #[test]
@@ -387,17 +447,22 @@ fn a_position_goes_at_the_very_instant_of_the_event_before_it() {
     let now = Instant::now();
     let ago = |millis| now.checked_sub(Duration::from_millis(millis)).unwrap();
     let clock = (1_000, now);
-    // A tick goes by how long ago it was.
-    assert_eq!(stamp(At::Tick(990), 1, clock, None), ago(10));
-    // After the event of tick 960, heard last by the same recording at an
-    // instant a tick's clock cannot give again: at that instant.
     let heard = Some((1, 960, ago(37)));
-    assert_eq!(stamp(At::After(960), 1, clock, heard), ago(37));
-    // After an event heard as nothing (an absolute move), or another
-    // recording's, or none: by its tick.
-    assert_eq!(stamp(At::After(980), 1, clock, heard), ago(20));
-    assert_eq!(stamp(At::After(960), 2, clock, heard), ago(40));
-    assert_eq!(stamp(At::After(960), 1, clock, None), ago(40));
+    let cases = [
+        // A tick goes by how long ago it was.
+        (At::Tick(990), 1, None, 10),
+        // After the event of tick 960, heard last by the same recording at
+        // an instant a tick's clock cannot give again: at that instant.
+        (At::After(960), 1, heard, 37),
+        // After an event heard as nothing (an absolute move), or another
+        // recording's, or none: by its tick.
+        (At::After(980), 1, heard, 20),
+        (At::After(960), 2, heard, 40),
+        (At::After(960), 1, None, 40),
+    ];
+    for (time, id, last, millis) in cases {
+        assert_eq!(stamp(time, id, clock, last), ago(millis), "{millis}");
+    }
 }
 
 /// Motion the recording heard, sent nowhere.

@@ -13,7 +13,7 @@
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use auto_clicker_core::hotkeys::{Action, HotkeyEvent, Watching};
+use auto_clicker_core::hotkeys::{Action, Binding, Bindings, HotkeyEvent, Watching};
 use auto_clicker_core::input::{Key, PressState};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -447,11 +447,15 @@ struct Reading {
 
 impl Reading {
     fn start(no_hotkeys: bool, id: Option<u64>) -> Reading {
+        Reading::with(rare(), no_hotkeys, id)
+    }
+
+    fn with(bindings: Bindings, no_hotkeys: bool, id: Option<u64>) -> Reading {
         let front = Front::open(no_hotkeys).unwrap();
         bring_to_front(&front);
         let (thread, _) = started();
         let (sink, record, got) = sinks();
-        let reading = thread.remote().read_hotkeys(rare(), own(), sink).unwrap();
+        let reading = thread.remote().read_hotkeys(bindings, own(), sink).unwrap();
         // The triggers, and that Windows took the hotkeys.
         until(&got, |got| {
             matches!(got, Got::Hotkey(HotkeyEvent::Status(_)))
@@ -1093,4 +1097,100 @@ fn a_real_mouses_motion_is_heard_as_relative_motion() {
     assert!(moves >= 50, "only {moves} relative moves were heard");
     drop(reading);
     thread.quit_and_join(JOIN).unwrap();
+}
+
+/// A key a keyboard sends by scan code `scan`, `E0` when `extended`.
+const fn scan(scan: u8, extended: bool) -> Code {
+    Code::Scan { scan, extended }
+}
+
+/// `key` down and up, between `modifier` down and up, from another program.
+fn chord(modifier: Code, key: Code) -> [INPUT; 4] {
+    [
+        key_input(modifier, PressState::Down, By::Another),
+        key_input(key, PressState::Down, By::Another),
+        key_input(key, PressState::Up, By::Another),
+        key_input(modifier, PressState::Up, By::Another),
+    ]
+}
+
+#[test]
+#[ignore = "sends Alt+PrintScreen and Ctrl+Pause into the desktop: run in the WN01 VM through `vm run`"]
+fn alt_printscreen_and_ctrl_pause_are_heard_as_sysrq_and_pause_and_play_back_so() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = Reading::start(false, Some(8));
+    let (alt, ctrl) = (scan(0x38, false), scan(0x1d, false));
+    let (sysrq, pause) = (
+        Key::from_name("sysrq").unwrap(),
+        Key::from_name("pause").unwrap(),
+    );
+    let chords = [(alt, sysrq), (ctrl, pause)];
+    // As a keyboard sends them (measured in the WN01 VM): Alt+PrintScreen
+    // as a plain 0x54, Ctrl+Pause as Break, E0 46.
+    send(&chord(alt, scan(0x54, false)));
+    send(&chord(ctrl, scan(0x46, true)));
+    // As the program sends the keys a recording of them holds.
+    for (modifier, key) in chords {
+        send(&chord(modifier, code(key).unwrap()));
+    }
+    let heard = keys_heard(&arrived(&reading.got, Duration::from_secs(1)));
+    let (alt, ctrl) = (key_code("leftalt"), key_code("leftctrl"));
+    let once = |modifier: u16, key: Key| {
+        [
+            (modifier, true),
+            (key.code(), true),
+            (key.code(), false),
+            (modifier, false),
+        ]
+    };
+    let wanted: Vec<(u16, bool)> = [once(alt, sysrq), once(ctrl, pause)].repeat(2).concat();
+    assert_eq!(heard, wanted);
+    reading.end();
+}
+
+#[test]
+#[ignore = "presses a hotkey from the keypad with NumLock off: run in the WN01 VM through `vm run`"]
+fn a_hotkey_set_off_by_a_keypad_key_is_left_out_as_its_own_key() {
+    // Keypad 7 is Home with NumLock off, so it sets off a hotkey on Home;
+    // raw input reads it as keypad 7, and shows only its repeat and release.
+    const KP7: u16 = 0x47;
+    const MODIFIERS: [u16; 2] = [0x1d, 0x2a];
+    assert!(!numlock_on(), "NumLock must be off");
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let bindings = Bindings {
+        toggle_recording: Binding::parse("Ctrl+Shift+Home").unwrap(),
+        ..rare()
+    };
+    let reading = Reading::with(bindings, false, Some(9));
+    let _up = crate::hotkeys::tests::LetGo(&[0x1d, 0x2a, KP7]);
+    desktop::keys(&[(0x1d, true), (0x2a, true), (KP7, true)]).unwrap();
+    // Its repeat once the hotkey is handled, then its release.
+    std::thread::sleep(Duration::from_millis(200));
+    desktop::keys(&[(KP7, true), (KP7, false)]).unwrap();
+    desktop::keys(&MODIFIERS.map(|scan| (scan, false))).unwrap();
+    let all = through_the_hotkey(&reading.got);
+    let shown_all: Vec<String> = all.iter().map(shown).collect();
+    let (home, kp7) = (key_code("home"), key_code("kp7"));
+    let firing = KeyInput::press(home).firing(Action::ToggleRecording);
+    let at = all
+        .iter()
+        .position(|got| matches!(got, Got::Heard(9, Heard::Key(input)) if *input == firing))
+        .unwrap_or_else(|| panic!("no firing press in {shown_all:#?}"));
+    let after = keys_heard(&all[at + 1..]);
+    // The keypad key's repeat and release are heard as Home's, which the
+    // recording leaves out with its press; keypad 7 itself never is.
+    assert!(after.contains(&(home, false)), "{shown_all:#?}");
+    assert!(
+        keys_heard(&all).iter().all(|&(code, _)| code != kp7),
+        "{shown_all:#?}"
+    );
+    reading.end();
+}
+
+/// Whether NumLock is on.
+#[allow(unsafe_code)]
+fn numlock_on() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_NUMLOCK};
+    // SAFETY: plain call. The low bit says the key is toggled on.
+    unsafe { GetKeyState(i32::from(VK_NUMLOCK)) & 1 != 0 }
 }

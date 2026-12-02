@@ -180,26 +180,26 @@ pub fn move_pointer(to: Point) -> io::Result<()> {
     Ok(())
 }
 
-/// Moves the pointer by (`dx`, `dy`) counts, as a mouse does: relative
-/// motion, which Windows' pointer speed turns into pixels.
-pub fn move_by(dx: i32, dy: i32) -> io::Result<()> {
-    send(&relative(dx, dy, MOUSEEVENTF_MOVE))
+/// Moves the pointer by `by` counts (x right, y down), as a mouse does:
+/// relative motion, which Windows' pointer speed turns into pixels.
+pub fn move_by(by: Point) -> io::Result<()> {
+    send(&relative(by, MOUSEEVENTF_MOVE))
 }
 
-/// A left click whose press comes with a move by (`dx`, `dy`) counts in
-/// the same event, as a mouse sends it when it moves while it clicks.
-pub fn click_moving(dx: i32, dy: i32) -> io::Result<()> {
-    send(&relative(dx, dy, MOUSEEVENTF_MOVE | MOUSEEVENTF_LEFTDOWN))?;
-    send(&relative(0, 0, MOUSEEVENTF_LEFTUP))
+/// A left click whose press comes with a move by `by` counts in the same
+/// event, as a mouse sends it when it moves while it clicks.
+pub fn click_moving(by: Point) -> io::Result<()> {
+    send(&relative(by, MOUSEEVENTF_MOVE | MOUSEEVENTF_LEFTDOWN))?;
+    send(&relative(Point { x: 0, y: 0 }, MOUSEEVENTF_LEFTUP))
 }
 
-fn relative(dx: i32, dy: i32, flags: u32) -> INPUT {
+fn relative(by: Point, flags: u32) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
-                dx,
-                dy,
+                dx: by.x,
+                dy: by.y,
                 dwFlags: flags,
                 ..MOUSEINPUT::default()
             },

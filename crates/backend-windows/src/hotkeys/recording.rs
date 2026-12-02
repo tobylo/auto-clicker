@@ -38,7 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RI_MOUSE_WHEEL,
 };
 
-use super::{layouts_give, moves, virtual_key};
+use super::{down_as_break, layouts_give, moves, virtual_key};
 use crate::delivery::foreground_takes_input;
 use crate::output::keys::{self, Code};
 use crate::output::received_key;
@@ -308,12 +308,14 @@ fn held_in(own: &Table, observable: bool) -> HeldNow {
 /// is held, and the state is sure of it (`Some(true)`), held or not and it
 /// cannot tell (`Some(false)`), or up (`None`). A key the installed layouts
 /// give different virtual keys is never sure: the state is read in the
-/// window in front's layout, which may not be this thread's.
+/// window in front's layout, which may not be this thread's. A keypad key
+/// held under NumLock, and Pause held with Ctrl (Break), are sure under
+/// their other virtual key.
 fn sure_of(key: Key, vk: u16, alone: bool) -> Option<bool> {
     if moves(&layouts_give(key)) {
         return Some(false);
     }
-    if number_key(key).is_some_and(down) {
+    if number_key(key).is_some_and(down) || down_as_break(key) {
         return Some(true);
     }
     down(vk).then_some(alone)

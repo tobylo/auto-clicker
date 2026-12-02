@@ -1,6 +1,8 @@
 use windows_sys::Win32::UI::Input::{RAWKEYBOARD, RAWMOUSE, RAWMOUSE_0, RAWMOUSE_0_0};
 use windows_sys::Win32::UI::WindowsAndMessaging::RI_MOUSE_WHEEL;
 
+use auto_clicker_core::input::Key;
+
 use super::*;
 
 fn raw_mouse(flags: u16, buttons: u32, data: u16, extra: u32) -> RAWMOUSE {
@@ -227,14 +229,40 @@ fn a_removal_refused_at_a_release_is_tried_again_at_each_event_until_it_goes() {
 
 #[test]
 fn a_key_sent_by_its_virtual_key_alone_takes_the_layouts_scan_code() {
-    // (The layout gives the arrows their scan codes without E0, measured
-    // in the WN01 VM: WN09c (#148) settles them with the other scan codes.)
     // F7, which is at the same place on every layout.
     assert_eq!(scan_code(0, 0, 0x76), Some((0x41, false)));
     // A virtual key the layout has no scan code for.
     assert_eq!(scan_code(0, 0, 0xff), None);
     // A scan code given is kept, E0 from the flags.
     assert_eq!(scan_code(0x4d, RI_KEY_E0, 0), Some((0x4d, true)));
+}
+
+#[test]
+fn a_navigation_key_sent_by_its_virtual_key_alone_is_itself_not_the_keypads() {
+    let named = |name| Key::from_name(name).unwrap();
+    let read = |flags, vk: u16| {
+        let (scan, extended) = scan_code(0, flags, vk)?;
+        received_key(scan, extended, vk)
+    };
+    let navigation = [
+        (VK_RIGHT, "right"),
+        (VK_LEFT, "left"),
+        (VK_UP, "up"),
+        (VK_DOWN, "down"),
+        (VK_HOME, "home"),
+        (VK_END, "end"),
+        (VK_PRIOR, "pageup"),
+        (VK_NEXT, "pagedown"),
+        (VK_INSERT, "insert"),
+        (VK_DELETE, "delete"),
+    ];
+    for (vk, name) in navigation {
+        assert_eq!(read(0, vk), Some(named(name)), "{name}");
+        assert_eq!(read(RI_KEY_E0, vk), Some(named(name)), "{name}");
+    }
+    // Enter alone is Enter; with the extended flag, the keypad's.
+    assert_eq!(read(0, 0x0d), Some(named("enter")));
+    assert_eq!(read(RI_KEY_E0, 0x0d), Some(named("kpenter")));
 }
 
 #[test]
