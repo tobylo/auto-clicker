@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use auto_clicker_core::hotkeys::Action;
-use auto_clicker_core::recording::{Heard, KeyInput, Layout, Output, Point, PointerSource, Rect};
+use auto_clicker_core::recording::{Heard, KeyInput, Layout, Output, Point, Rect};
 
 use super::{fired_event, heard_key};
 use crate::hotkeys::{
@@ -64,7 +64,7 @@ fn the_stop_reads_once_more_right_before_its_press() {
 }
 
 #[test]
-fn the_stop_reads_against_what_went_before_its_press_alone() {
+fn the_stop_reads_against_the_recording_as_it_was_right_before_its_press() {
     let rect = Rect {
         x: 0,
         y: 0,
@@ -79,67 +79,68 @@ fn the_stop_reads_against_what_went_before_its_press_alone() {
             on: Arc::clone(&screens),
         })
     };
-    let nowhere: RecordSink = Arc::new(|_, _| {});
-    let position = |x, after| {
-        let on = Arc::clone(&screens);
-        let heard = Heard::Position {
-            point: point(x),
-            by: PointerSource::Windows,
-            on,
-        };
-        Sent::Heard(Arc::clone(&nowhere), 1, heard, At::After(after))
+    // The recording's mark after an event at `tick` that left the
+    // pointer at `x`, or hidden.
+    let mark = |tick, x: Option<u32>| {
+        let mut mark = recording::Mark::default();
+        mark.followed_by(tick);
+        match x {
+            Some(x) => mark.sent(point(x), &screens),
+            None => {
+                mark.place(None);
+            }
+        }
+        Sent::Mark(1, mark)
     };
     let stop = Action::ToggleRecording;
-    // Drained with the stop: a move to 5 before its press, and its key's
-    // release a tick later, before which the pointer was at 9.
-    let drained = || {
+    // Drained with the stop: an event at 100 with the pointer at 5, the
+    // press, then its key's release at 200 with the pointer at 9.
+    let drained = |before: Sent| {
         vec![
-            position(5, 90),
             heard_key(30, true, None, 100),
+            before,
             heard_key(64, true, Some(stop), 150),
-            position(9, 100),
             heard_key(64, false, None, 200),
+            mark(200, Some(9)),
         ]
     };
     let before_the_press = |sent: &[Sent]| match &sent[2] {
-        Sent::Heard(_, _, Heard::Position { point, .. }, At::After(after)) => {
+        Sent::Heard(_, 1, Heard::Position { point, .. }, At::After(after)) => {
             Some((*point, *after))
         }
         _ => None,
     };
     // Where the pointer was before the press: not sent again, though it
-    // was not the last position drained.
-    let mut sent = drained();
-    read_before_the_stop(&mut sent, recording::Mark::default(), read(5), 150);
+    // was not the last drained.
+    let mut sent = drained(mark(100, Some(5)));
+    read_before_the_stop(&mut sent, None, read(5), 150);
     assert_eq!(sent.len(), 5);
-    // Elsewhere: right before the press, after the last event before it.
-    let mut sent = drained();
-    read_before_the_stop(&mut sent, recording::Mark::default(), read(7), 150);
+    // Elsewhere: right before the press, after the event before it.
+    let mut sent = drained(mark(100, Some(5)));
+    read_before_the_stop(&mut sent, None, read(7), 150);
     assert_eq!(before_the_press(&sent), Some((point(7), 100)));
-    // Another recording's, before the press, counts for nothing.
-    let other = |sent: Sent| match sent {
-        Sent::Heard(sink, _, heard, at) => Sent::Heard(sink, 2, heard, at),
-        other => other,
+    // Read hidden before the press: at the press's own time, and even
+    // where the pointer was before it hid.
+    let mut sent = drained(mark(100, None));
+    read_before_the_stop(&mut sent, None, read(5), 150);
+    assert_eq!(before_the_press(&sent), Some((point(5), 150)));
+    // Another recording's mark counts for nothing; nothing drained before
+    // the press: the mark from before the drain.
+    let mut before_drain = recording::Mark::default();
+    before_drain.followed_by(80);
+    before_drain.sent(point(7), &screens);
+    let other = match mark(120, Some(3)) {
+        Sent::Mark(_, mark) => Sent::Mark(2, mark),
+        sent => sent,
     };
-    let mut sent = drained();
-    sent.insert(2, other(position(7, 120)));
-    sent.insert(3, other(heard_key(31, true, None, 130)));
-    read_before_the_stop(&mut sent, recording::Mark::default(), read(7), 150);
-    assert!(
-        matches!(&sent[4], Sent::Heard(_, 1, Heard::Position { point: at, .. }, At::After(100)) if *at == point(7))
-    );
-    // Nothing drained before the press: against the recording as it was.
-    let mut mark = recording::Mark::default();
-    mark.followed_by(80);
-    mark.sent(point(7), &screens);
-    let mut sent = vec![heard_key(64, true, Some(stop), 150)];
-    read_before_the_stop(&mut sent, mark.clone(), read(7), 150);
-    assert_eq!(sent.len(), 1);
-    read_before_the_stop(&mut sent, mark, read(8), 150);
-    assert!(matches!(sent[0], Sent::Heard(_, _, _, At::After(80))));
-    // Hidden: nothing.
-    let mut sent = drained();
-    read_before_the_stop(&mut sent, recording::Mark::default(), None, 150);
+    let mut sent = vec![other, heard_key(64, true, Some(stop), 150)];
+    read_before_the_stop(&mut sent, Some((1, before_drain.clone())), read(7), 150);
+    assert_eq!(sent.len(), 2);
+    read_before_the_stop(&mut sent, Some((1, before_drain)), read(8), 150);
+    assert!(matches!(sent[1], Sent::Heard(_, 1, _, At::After(80))));
+    // Hidden at the stop: nothing.
+    let mut sent = drained(mark(100, Some(5)));
+    read_before_the_stop(&mut sent, None, None, 150);
     assert_eq!(sent.len(), 5);
 }
 

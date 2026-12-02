@@ -476,7 +476,7 @@ fn shown_sent(sent: &[Sent]) -> Vec<String> {
                 format!("{} {} {}", input.code, input.pressed, input.fired.is_some())
             }
             Sent::Hotkey(_, event) => format!("{event:?}"),
-            Sent::Heard(..) => "other".to_owned(),
+            Sent::Heard(..) | Sent::Mark(..) => "other".to_owned(),
         })
         .collect()
 }

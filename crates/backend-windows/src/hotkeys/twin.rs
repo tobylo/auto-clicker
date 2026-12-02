@@ -85,10 +85,13 @@ impl Twins {
     /// What a key event of `code`, down or up, at tick count `tick`, is
     /// heard as.
     pub(super) fn hear(&mut self, code: u16, down: bool, tick: u32) -> u16 {
-        let claimed = self
-            .open
-            .iter()
-            .position(|twin| twin.claims(code, tick, &self.down));
+        // A key known to be down for one hotkey is that one's until it is up.
+        let known = |twin: &Twin| matches!(twin, Twin::Down { key, .. } if *key == code);
+        let claimed = self.open.iter().position(known).or_else(|| {
+            self.open
+                .iter()
+                .position(|twin| twin.claims(code, tick, &self.down))
+        });
         let Some(at) = claimed else {
             self.own(code, down);
             return code;
@@ -212,6 +215,23 @@ mod tests {
         twins.expect(ENTER, vec![ENTER, KP_ENTER], 310);
         let events = [(KP7, false, 320), (KP_ENTER, false, 330), (KP7, true, 400)];
         assert_eq!(heard(&mut twins, &events), [HOME, ENTER, KP7]);
+    }
+
+    #[test]
+    fn a_key_known_down_for_one_hotkey_stays_its_own_while_another_waits() {
+        // Enter's hotkey from keypad Enter; then keypad Enter's from Enter,
+        // while keypad Enter is still held.
+        let mut twins = Twins::default();
+        twins.expect(ENTER, vec![ENTER, KP_ENTER], 100);
+        assert_eq!(twins.hear(KP_ENTER, true, 130), ENTER);
+        twins.expect(KP_ENTER, vec![KP_ENTER, ENTER], 200);
+        let events = [
+            (KP_ENTER, true, 230),
+            (KP_ENTER, false, 250),
+            (ENTER, false, 260),
+        ];
+        assert_eq!(heard(&mut twins, &events), [ENTER, ENTER, KP_ENTER]);
+        assert_eq!(twins, Twins::default());
     }
 
     #[test]

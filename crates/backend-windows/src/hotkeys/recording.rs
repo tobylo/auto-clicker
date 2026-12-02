@@ -163,6 +163,16 @@ impl Recording {
         heard
     }
 
+    /// It was started by the hotkey on `bound`, of whose key `twins` holds
+    /// what is known: kept while `bound`'s virtual key is down, since that
+    /// key, or one that shares its virtual key, is then still held.
+    pub(super) fn started_by(&mut self, bound: u16, twins: Twins) {
+        let held = Key::new(bound).and_then(virtual_key).is_some_and(down);
+        if held {
+            self.twins = twins;
+        }
+    }
+
     /// Key events may have gone unheard: what it knew of the keys that set
     /// off hotkeys is forgotten.
     pub(super) fn keys_unheard(&mut self) {
@@ -217,7 +227,7 @@ impl Mark {
     /// The tick count of the user's event before one at `tick`, the time
     /// a position before that one goes at: `tick` itself before the first,
     /// and after the pointer was read hidden, so that the first position
-    /// after it never covers the moves made while it was.
+    /// after it is not stamped right after the moves made while it was.
     pub(super) fn event_before(&self, tick: u32) -> u32 {
         self.last_event.unwrap_or(tick)
     }
