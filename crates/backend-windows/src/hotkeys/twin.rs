@@ -68,11 +68,11 @@ pub(super) struct Twins {
 
 impl Twins {
     /// A hotkey on `bound`, which the keys `set_off_by` set off, was
-    /// delivered at tick count `since`: what was known of an earlier one
-    /// on the same key is replaced, and nothing is kept when only `bound`
-    /// sets it off.
+    /// delivered at tick count `since`: nothing is kept when only `bound`
+    /// sets it off. What is known of earlier ones stays, on the same key
+    /// too: each is settled by its own key's next event, and its events
+    /// still queued from before this one are its own.
     pub(super) fn expect(&mut self, bound: u16, set_off_by: Vec<u16>, since: u32) {
-        self.open.retain(|twin| twin.bound() != bound);
         if set_off_by.iter().any(|&code| code != bound) {
             self.open.push(Twin::Unseen {
                 bound,
@@ -235,14 +235,27 @@ mod tests {
     }
 
     #[test]
-    fn the_same_hotkey_again_replaces_what_was_known_of_it() {
+    fn a_hotkey_on_the_same_key_again_leaves_the_first_ones_key_known() {
+        // Home's hotkey from keypad 7, known; Home's again, delivered while
+        // keypad 7's repeat and release from before it are still queued.
         let mut twins = Twins::default();
         twins.expect(HOME, vec![HOME, KP7], 100);
         assert_eq!(twins.hear(KP7, true, 130), HOME);
-        // Its release went unheard; a new press of Home's hotkey.
         twins.expect(HOME, vec![HOME, KP7], 500);
-        assert_eq!(twins.open.len(), 1);
-        assert_eq!(twins.hear(HOME, false, 520), HOME);
-        assert!(twins.open.is_empty());
+        let events = [(KP7, true, 150), (KP7, false, 170), (HOME, false, 520)];
+        assert_eq!(heard(&mut twins, &events), [HOME, HOME, HOME]);
+        assert_eq!(twins, Twins::default());
+        // Two hotkeys bound to Enter: the second, from Enter, while keypad
+        // Enter, known for the first, is held.
+        twins.expect(ENTER, vec![ENTER, KP_ENTER], 600);
+        assert_eq!(twins.hear(KP_ENTER, true, 630), ENTER);
+        twins.expect(ENTER, vec![ENTER, KP_ENTER], 700);
+        let events = [
+            (ENTER, false, 730),
+            (KP_ENTER, true, 760),
+            (KP_ENTER, false, 790),
+        ];
+        assert_eq!(heard(&mut twins, &events), [ENTER, ENTER, ENTER]);
+        assert_eq!(twins, Twins::default());
     }
 }
