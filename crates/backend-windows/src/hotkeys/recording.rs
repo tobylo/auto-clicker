@@ -163,10 +163,12 @@ impl Recording {
         heard
     }
 
-    /// Key events may have gone unheard: what it knew of the keys that set
-    /// off hotkeys is forgotten.
-    pub(super) fn keys_unheard(&mut self) {
+    /// Input may have gone unheard: what it knew of the keys that set off
+    /// hotkeys is forgotten, and of the last event and position, so the
+    /// next position goes at its own event's time.
+    pub(super) fn unheard(&mut self) {
         self.twins = Twins::default();
+        self.mark = Mark::default();
     }
 
     /// The position `read` before the user's event at tick count `tick`,

@@ -155,6 +155,19 @@ fn a_position_goes_at_the_time_of_the_event_before_its_own() {
 }
 
 #[test]
+fn after_input_went_unheard_a_position_goes_at_its_own_event() {
+    let screens = one_screen();
+    let mut recording = recording();
+    assert!(recording.place(read_at(1, 1, &screens), 500).is_some());
+    recording.twins.expect(102, vec![102, 71], 500);
+    recording.unheard();
+    assert_eq!(recording.twins, Twins::default());
+    // Sent though unchanged, at its own event's time.
+    let (_, before) = recording.place(read_at(1, 1, &screens), 900).unwrap();
+    assert_eq!(before, 900);
+}
+
+#[test]
 fn the_first_position_after_the_pointer_was_hidden_goes_at_its_own_event() {
     // So it never covers a move made while the pointer was hidden.
     let screens = one_screen();

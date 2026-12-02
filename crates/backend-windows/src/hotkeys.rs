@@ -651,7 +651,7 @@ pub(crate) fn end(hwnd: HWND) {
 /// and a recording reads what the user holds again.
 pub(crate) fn session_changed(hwnd: HWND) {
     let mut sent = with_active(hwnd, |active, keyboard| {
-        keys_unheard(active);
+        input_unheard(active);
         hotkeys(active.registered.session_changed(keyboard))
     });
     sent.extend(owed_reread(hwnd));
@@ -752,7 +752,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     }
     sent.extend(fired);
     if stops {
-        let read = pointer::read(PLACE.get());
+        let read = pointer::read(PLACE.get(), TICK.get());
         read_before_the_stop(&mut sent, read);
     }
     // After the press that fired: the hotkey's key is down, and the
@@ -928,7 +928,7 @@ fn heard(hwnd: HWND, lparam: LPARAM) -> Vec<Sent> {
         Ok(None) => return Vec::new(),
         Err(Unread) => {
             return with_active(hwnd, |active, _| {
-                keys_unheard(active);
+                input_unheard(active);
                 Vec::new()
             });
         }
@@ -966,18 +966,19 @@ fn position_before(active: &mut Active) -> Vec<Said> {
     let Some(recording) = &mut active.recording else {
         return Vec::new();
     };
-    let placed = recording.place(pointer::read(PLACE.get()), TICK.get());
+    let placed = recording.place(pointer::read(PLACE.get(), TICK.get()), TICK.get());
     placed
         .map(|(heard, before)| Said::Position(heard, before))
         .into_iter()
         .collect()
 }
 
-/// Key events may have gone unheard: what the recording knew of the keys
-/// that set off hotkeys is forgotten, and what the user holds read again.
-fn keys_unheard(active: &mut Active) {
+/// Input may have gone unheard: what the recording knew of the keys that
+/// set off hotkeys and of the last event is forgotten, and what the user
+/// holds read again.
+fn input_unheard(active: &mut Active) {
     if let Some(recording) = active.recording.as_mut() {
-        recording.keys_unheard();
+        recording.unheard();
     }
     reread(active);
 }

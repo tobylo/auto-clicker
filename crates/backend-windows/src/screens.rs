@@ -17,7 +17,7 @@
 //! reading they were placed on: so a recording hears of new screens in
 //! order with its input (WN09c).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, PoisonError};
 
@@ -28,6 +28,7 @@ use windows_sys::Win32::Foundation::{LPARAM, LRESULT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
+use windows_sys::Win32::System::SystemInformation::GetTickCount;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{WM_DISPLAYCHANGE, WM_DPICHANGED};
 use windows_sys::core::BOOL;
@@ -46,18 +47,40 @@ pub(crate) struct Screens {
 thread_local! {
     /// The message thread's last reading, when it was whole.
     static PLACING: RefCell<Option<Screens>> = const { RefCell::new(None) };
+    /// The tick count at which the corner last moved (or the screens came
+    /// or went): input posted before then carries places counted from the
+    /// corner before.
+    static MOVED: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
-/// The screens as the message thread last read them; `None` before the
-/// first reading, or when the last was not whole.
-pub(crate) fn placing() -> Option<Screens> {
+/// The screens as the message thread last read them, for the place of an
+/// input posted at tick count `posted`; `None` before the first reading,
+/// when the last was not whole, or for input posted before the corner
+/// last moved, or in that same tick, which cannot tell.
+pub(crate) fn placing(posted: u32) -> Option<Screens> {
+    if posted_before(posted, MOVED.get()) {
+        return None;
+    }
     PLACING.with_borrow(Clone::clone)
+}
+
+/// Whether input posted at tick count `posted` may be from before the
+/// corner moved at tick count `moved`: earlier, or in the same tick.
+fn posted_before(posted: u32, moved: Option<u32>) -> bool {
+    moved.is_some_and(|moved| posted.wrapping_sub(moved).cast_signed() <= 0)
 }
 
 /// Reads the screens on the message thread and keeps the reading, for
 /// the runtime and for positions; whether it differs from the last kept.
+#[allow(unsafe_code)]
 pub(crate) fn keep(remote: &Remote) -> bool {
     let read = read();
+    let corner = read.as_ref().ok().map(|screens| screens.corner);
+    let before = PLACING.with_borrow(|kept| kept.as_ref().map(|screens| screens.corner));
+    if corner != before {
+        // SAFETY: plain call.
+        MOVED.set(Some(unsafe { GetTickCount() }));
+    }
     PLACING.set(read.as_ref().ok().cloned());
     remote.keep_screens(read.map(|screens| Layout::clone(&screens.layout)))
 }

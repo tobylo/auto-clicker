@@ -36,15 +36,17 @@ pub(crate) struct Placed {
     pub(crate) on: Arc<Layout>,
 }
 
-/// The pointer at `at`, a message's place, on the screens the thread last
-/// read; `None` while it is hidden, when Windows cannot say whether it
-/// shows, off the screens' corner, or when the thread is not per-monitor
-/// DPI aware, whose places would be in scaled pixels.
-pub(crate) fn read(at: (i32, i32)) -> Option<Placed> {
+/// The pointer at `at`, the place of a message posted at tick count
+/// `posted`, on the screens the thread last read; `None` while it is
+/// hidden, when Windows cannot say whether it shows, off the screens'
+/// corner, for a message posted before the corner last moved
+/// ([`screens::placing`]), or when the thread is not per-monitor DPI
+/// aware, whose places would be in scaled pixels.
+pub(crate) fn read(at: (i32, i32), posted: u32) -> Option<Placed> {
     if !per_monitor_aware() {
         return None;
     }
-    let screens = screens::placing()?;
+    let screens = screens::placing(posted)?;
     place(cursor_flags()?, at, &screens)
 }
 

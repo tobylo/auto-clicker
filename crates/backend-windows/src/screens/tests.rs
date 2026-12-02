@@ -262,3 +262,15 @@ fn a_new_display_mode_is_read_again_and_told() {
     assert_eq!(remote.screens().unwrap(), before);
     thread.quit_and_join(JOIN).unwrap();
 }
+
+#[test]
+fn input_posted_before_the_corner_moved_or_in_its_tick_has_no_screens() {
+    // Never moved: any input.
+    assert!(!posted_before(5, None));
+    assert!(posted_before(90, Some(100)));
+    assert!(posted_before(100, Some(100)));
+    assert!(!posted_before(101, Some(100)));
+    // Across the tick count's wrap.
+    assert!(posted_before(u32::MAX - 5, Some(3)));
+    assert!(!posted_before(3, Some(u32::MAX - 5)));
+}
