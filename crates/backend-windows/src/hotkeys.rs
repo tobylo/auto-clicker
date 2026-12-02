@@ -756,7 +756,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     // Only while a recording ran: none reads the pointer otherwise.
     if action == Some(Action::ToggleRecording) && recording_ran {
         let read = pointer::read(PLACE.get());
-        read_before_the_stop(&mut sent, read, TICK.get());
+        read_before_the_stop(&mut sent, read);
     }
     // After the press that fired: the hotkey's key is down, and the
     // recording never heard it go down otherwise.
@@ -767,22 +767,22 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
 /// The pointer's position once more before the press that stops the
 /// recording, so its last move has one (#117): where the `WM_HOTKEY` says
 /// the pointer was as the hotkey went down (`read`), at the press's own
-/// time (tick count `tick`). It is sent even where the last position was:
+/// time, which is an earlier raw input's where that stopped the recording. It is sent even where the last position was:
 /// what went before the press among the input drained with it is not
 /// tracked, and a position at the press's own time covers only a move
 /// made within playback's cover window before it.
-fn read_before_the_stop(sent: &mut Vec<Sent>, read: Option<pointer::Placed>, tick: u32) {
+fn read_before_the_stop(sent: &mut Vec<Sent>, read: Option<pointer::Placed>) {
     let (Some(press), Some(read)) = (before_the_stop(sent), read) else {
         return;
     };
-    let Sent::Heard(sink, id, _, _) = &sent[press] else {
+    let Sent::Heard(sink, id, _, At::Tick(at) | At::After(at)) = &sent[press] else {
         return;
     };
     let one = Sent::Heard(
         Arc::clone(sink),
         *id,
         recording::position(read),
-        At::Tick(tick),
+        At::Tick(*at),
     );
     sent.insert(press, one);
 }
