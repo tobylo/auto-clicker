@@ -161,6 +161,8 @@ fn a_hotkey_whose_key_is_up_once_the_queue_is_heard_is_forgotten() {
     let before = twins.clone();
     twins.settle(|bound| bound == ENTER, || false);
     assert_eq!(twins, before);
+    // All held: the queue is not even asked.
+    twins.settle(|_| true, || panic!("asked"));
     twins.settle(|bound| bound == ENTER, || true);
     // A later keypad 7 is itself; keypad Enter is still Enter's.
     assert_eq!(twins.hear(key(KP7, true, 400)), KP7);

@@ -98,7 +98,7 @@ impl Twins {
     /// release queued before the keys were read keeps them.
     pub(super) fn settle(&mut self, held: impl Fn(u16) -> bool, quiet: impl FnOnce() -> bool) {
         let keep: Vec<bool> = self.open.iter().map(|twin| held(twin.bound())).collect();
-        if !quiet() {
+        if keep.iter().all(|&held| held) || !quiet() {
             return;
         }
         let mut keep = keep.into_iter();

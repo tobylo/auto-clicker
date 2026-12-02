@@ -714,11 +714,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
         .unzip();
-    ACTIVE.with_borrow_mut(|active| {
-        if let Some(recording) = active.as_mut().and_then(|active| active.recording.as_mut()) {
-            recording.settle_twins(|| !input_queued());
-        }
-    });
+    settle_twins();
     let action = ACTIVE.with_borrow(|active| {
         let active = active.as_ref()?;
         let found = active
@@ -921,8 +917,20 @@ fn input(hwnd: HWND, lparam: LPARAM) {
     TICK.set(unsafe { GetMessageTime() }.cast_unsigned());
     PLACE.set(pointer::message_place());
     let mut sent = heard(hwnd, lparam);
+    settle_twins();
     sent.extend(owed_reread(hwnd));
     deliver(sent);
+}
+
+/// The input queued so far is heard: the recording forgets what it knew
+/// of hotkeys whose key is up ([`twin`]), unless input came meanwhile,
+/// which is heard next and settles it again then.
+fn settle_twins() {
+    ACTIVE.with_borrow_mut(|active| {
+        if let Some(recording) = active.as_mut().and_then(|active| active.recording.as_mut()) {
+            recording.settle_twins(|| !input_queued());
+        }
+    });
 }
 
 /// What a `WM_INPUT` says. A recording the reader no longer names stops
