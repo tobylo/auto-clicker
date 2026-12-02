@@ -163,6 +163,13 @@ impl Recording {
         heard
     }
 
+    /// The input queued so far is heard: what is known of the hotkeys on
+    /// keys whose virtual key is up now is forgotten ([`Twins::settle`]).
+    pub(super) fn settle_twins(&mut self) {
+        let held = |bound| Key::new(bound).and_then(virtual_key).is_some_and(down);
+        self.twins.settle(held);
+    }
+
     /// Input may have gone unheard: what it knew of the keys that set off
     /// hotkeys is forgotten, and of the last event and position, so the
     /// next position goes at its own event's time.

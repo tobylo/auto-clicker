@@ -154,7 +154,11 @@ fn after_input_went_unheard_a_position_goes_at_its_own_event() {
     let screens = one_screen();
     let mut recording = recording();
     assert!(recording.place(read_at(1, 1, &screens), 500).is_some());
-    recording.twins.expect(102, vec![102, 71], 500);
+    recording.twins.expect(crate::hotkeys::twin::Delivered {
+        bound: 102,
+        set_off_by: vec![102, 71],
+        since: 500,
+    });
     recording.unheard();
     assert_eq!(recording.twins, Twins::default());
     // Sent though unchanged, at its own event's time.

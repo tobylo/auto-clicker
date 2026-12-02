@@ -714,6 +714,11 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
         .unzip();
+    ACTIVE.with_borrow_mut(|active| {
+        if let Some(recording) = active.as_mut().and_then(|active| active.recording.as_mut()) {
+            recording.settle_twins();
+        }
+    });
     let action = ACTIVE.with_borrow(|active| {
         let active = active.as_ref()?;
         let found = active
@@ -816,7 +821,11 @@ fn expect_its_key(id: WPARAM, since: u32) {
         };
         let key = active.bindings.binding(action).key();
         let set_off_by = set_off_here(key).iter().map(|key| key.code()).collect();
-        recording.twins.expect(key.code(), set_off_by, since);
+        recording.twins.expect(twin::Delivered {
+            bound: key.code(),
+            set_off_by,
+            since,
+        });
     });
 }
 
@@ -1030,7 +1039,11 @@ fn key_input(active: &mut Active, key: &RawKey, keyboard: &mut RawKeyboard<'_>) 
         return hotkeys(active.registered.own_release(code, keyboard));
     }
     let heard_as = match &mut active.recording {
-        Some(recording) => recording.twins.hear(code, down, TICK.get()),
+        Some(recording) => recording.twins.hear(twin::KeyEvent {
+            code,
+            down,
+            tick: TICK.get(),
+        }),
         None => code,
     };
     let events = active.registered.key(code, down, keyboard);
