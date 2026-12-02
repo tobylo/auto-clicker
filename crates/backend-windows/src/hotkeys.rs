@@ -275,8 +275,8 @@ enum Said {
     Heard(Heard),
     /// The pointer's position before the event being handled: it goes at
     /// the time of the recording's event before, of this tick count
-    /// ([`At::After`]).
-    Position(Heard, u32),
+    /// ([`At::After`]), or, with none, at its own event's time.
+    Position(Heard, Option<u32>),
 }
 
 /// What the thread sends, with where it goes.
@@ -1121,7 +1121,8 @@ fn with_active(
                 }
                 Said::Position(heard, before) => {
                     let (id, sink) = recording.as_ref()?;
-                    Some(Sent::Heard(Arc::clone(sink), *id, heard, At::After(before)))
+                    let at = before.map_or(At::Tick(TICK.get()), At::After);
+                    Some(Sent::Heard(Arc::clone(sink), *id, heard, at))
                 }
             })
             .collect()

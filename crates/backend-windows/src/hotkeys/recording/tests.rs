@@ -136,22 +136,17 @@ fn a_position_is_sent_when_it_changed_and_after_the_pointer_was_hidden() {
 fn a_position_goes_at_the_time_of_the_event_before_its_own() {
     let screens = one_screen();
     let mut recording = recording();
-    let before = |placed: Option<(Heard, u32)>| placed.map(|(_, before)| before);
+    let before = |placed: Option<(Heard, Option<u32>)>| placed.map(|(_, before)| before);
     // The first: at its own event's time.
-    assert_eq!(
-        before(recording.place(read_at(1, 1, &screens), 500)),
-        Some(500)
-    );
-    assert_eq!(
-        before(recording.place(read_at(2, 1, &screens), 530)),
-        Some(500)
-    );
+    let first = recording.place(read_at(1, 1, &screens), 500);
+    assert_eq!(before(first), Some(None));
+    let second = recording.place(read_at(2, 1, &screens), 530);
+    assert_eq!(before(second), Some(Some(500)));
     // Unchanged, so nothing sent, but its event still counts.
-    assert_eq!(before(recording.place(read_at(2, 1, &screens), 560)), None);
-    assert_eq!(
-        before(recording.place(read_at(3, 1, &screens), 900)),
-        Some(560)
-    );
+    let unchanged = recording.place(read_at(2, 1, &screens), 560);
+    assert_eq!(before(unchanged), None);
+    let last = recording.place(read_at(3, 1, &screens), 900);
+    assert_eq!(before(last), Some(Some(560)));
 }
 
 #[test]
@@ -164,7 +159,7 @@ fn after_input_went_unheard_a_position_goes_at_its_own_event() {
     assert_eq!(recording.twins, Twins::default());
     // Sent though unchanged, at its own event's time.
     let (_, before) = recording.place(read_at(1, 1, &screens), 900).unwrap();
-    assert_eq!(before, 900);
+    assert_eq!(before, None);
 }
 
 #[test]
@@ -176,9 +171,9 @@ fn the_first_position_after_the_pointer_was_hidden_goes_at_its_own_event() {
     // A move while hidden, then the pointer shows again much later.
     assert!(recording.place(None, 530).is_none());
     let (_, before) = recording.place(read_at(1, 1, &screens), 2_000).unwrap();
-    assert_eq!(before, 2_000);
+    assert_eq!(before, None);
     let (_, before) = recording.place(read_at(4, 1, &screens), 2_030).unwrap();
-    assert_eq!(before, 2_000);
+    assert_eq!(before, Some(2_000));
 }
 
 #[test]

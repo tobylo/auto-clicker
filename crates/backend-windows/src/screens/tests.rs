@@ -265,12 +265,19 @@ fn a_new_display_mode_is_read_again_and_told() {
 
 #[test]
 fn input_posted_before_the_corner_moved_or_in_its_tick_has_no_screens() {
+    let now = 1_000;
     // Never moved: any input.
-    assert!(!posted_before(5, None));
-    assert!(posted_before(90, Some(100)));
-    assert!(posted_before(100, Some(100)));
-    assert!(!posted_before(101, Some(100)));
-    // Across the tick count's wrap.
-    assert!(posted_before(u32::MAX - 5, Some(3)));
-    assert!(!posted_before(3, Some(u32::MAX - 5)));
+    assert!(!posted_before(990, now, None));
+    assert!(posted_before(90, now, Some(100)));
+    assert!(posted_before(100, now, Some(100)));
+    assert!(!posted_before(101, now, Some(100)));
+    // The tick count wrapped since boot: its low 32 bits.
+    let now = (1_u64 << 32) + 50;
+    assert!(posted_before(u32::MAX - 5, now, Some((1 << 32) - 3)));
+    assert!(!posted_before(3, now, Some((1 << 32) - 3)));
+    // Fresh input long after the corner last moved (past half a wrap).
+    let moved = 100;
+    let now = moved + (1_u64 << 31) + 1_000;
+    let fresh = u32::try_from(now - 10).unwrap();
+    assert!(!posted_before(fresh, now, Some(moved)));
 }

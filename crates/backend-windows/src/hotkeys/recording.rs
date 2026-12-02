@@ -173,9 +173,13 @@ impl Recording {
 
     /// The position `read` before the user's event at tick count `tick`,
     /// and the tick count of the event before it, whose time it goes at
-    /// ([`Mark::place`]).
-    pub(super) fn place(&mut self, read: Option<Placed>, tick: u32) -> Option<(Heard, u32)> {
-        let before = self.mark.event_before(tick);
+    /// ([`Mark::place`]); none where it goes at its own event's time.
+    pub(super) fn place(
+        &mut self,
+        read: Option<Placed>,
+        tick: u32,
+    ) -> Option<(Heard, Option<u32>)> {
+        let before = self.mark.event_before();
         self.mark.followed_by(tick);
         self.mark.place(read).map(|heard| (heard, before))
     }
@@ -211,12 +215,13 @@ impl Recording {
 }
 
 impl Mark {
-    /// The tick count of the user's event before one at `tick`, the time
-    /// a position before that one goes at: `tick` itself before the first,
-    /// and after the pointer was read hidden, so that the first position
-    /// after it is not stamped right after the moves made while it was.
-    pub(super) fn event_before(&self, tick: u32) -> u32 {
-        self.last_event.unwrap_or(tick)
+    /// The tick count of the user's event before the one being handled,
+    /// the time a position before that one goes at: none, for its own
+    /// event's time, before the first, after the pointer was read hidden,
+    /// so that the first position after it is not stamped right after the
+    /// moves made while it was, and after input went unheard.
+    pub(super) fn event_before(&self) -> Option<u32> {
+        self.last_event
     }
 
     /// The user's event at `tick` was heard: the next one's position goes
