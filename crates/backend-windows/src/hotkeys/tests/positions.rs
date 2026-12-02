@@ -102,14 +102,6 @@ fn the_stop_read_goes_right_before_its_press_at_its_own_time() {
     let mut sent = vec![heard_key(30, true, None, 100)];
     read_before_the_stop(&mut sent, read());
     assert_eq!(sent.len(), 1);
-    // A stop raw input fired earlier, drained with a later WM_HOTKEY: at
-    // that press's time, not the hotkey's.
-    let mut sent = vec![
-        heard_key(64, true, Some(stop), 100),
-        heard_key(64, false, None, 200),
-    ];
-    read_before_the_stop(&mut sent, read());
-    assert!(matches!(&sent[0], Sent::Heard(_, 1, _, At::Tick(100))));
 }
 
 #[test]

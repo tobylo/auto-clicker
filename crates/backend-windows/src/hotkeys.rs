@@ -710,11 +710,6 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     let fired_at = unsafe { GetMessageTime() }.cast_unsigned();
     let fired_place = pointer::message_place();
     expect_its_key(id, fired_at);
-    let recording_ran = ACTIVE.with_borrow(|active| {
-        active
-            .as_ref()
-            .is_some_and(|active| active.recording.is_some())
-    });
     let (mut sent, mut times): (Vec<Sent>, Vec<u32>) = drain_timed(hwnd)
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
@@ -743,6 +738,9 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
         },
         None => Vec::new(),
     };
+    // This hotkey's own press stops a recording that runs: one raw input
+    // fired earlier had its position read in its own message.
+    let stops = before_the_stop(&fired).is_some();
     if let Some(at) = fired.iter().position(|one| one.firing().is_some()) {
         let press = fired.remove(at);
         let firing = Firing {
@@ -753,8 +751,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
         place_firing(&mut sent, &times, firing);
     }
     sent.extend(fired);
-    // Only while a recording ran: none reads the pointer otherwise.
-    if action == Some(Action::ToggleRecording) && recording_ran {
+    if stops {
         let read = pointer::read(PLACE.get());
         read_before_the_stop(&mut sent, read);
     }
@@ -767,7 +764,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
 /// The pointer's position once more before the press that stops the
 /// recording, so its last move has one (#117): where the `WM_HOTKEY` says
 /// the pointer was as the hotkey went down (`read`), at the press's own
-/// time, which is an earlier raw input's where that stopped the recording. It is sent even where the last position was:
+/// time. It is sent even where the last position was:
 /// what went before the press among the input drained with it is not
 /// tracked, and a position at the press's own time covers only a move
 /// made within playback's cover window before it.
