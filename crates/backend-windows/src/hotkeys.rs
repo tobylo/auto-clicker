@@ -1142,9 +1142,9 @@ fn register(hwnd: HWND, wish: &Wish) -> Active {
 
 /// Why `binding` is not registered, if it is not:
 /// - the installed layouts give its key different virtual keys: raw input
-///   would match its stop on this thread's layout alone, and a game with
-///   another layout in front turns the hotkey off (WN10 matches across
-///   layouts);
+///   matches its stop on this thread's layout alone, so a game with
+///   another layout in front that turns the hotkey off would leave it
+///   unstoppable;
 /// - otherwise, its key shares its virtual key with another key on one
 ///   layout (Enter and keypad Enter; Home, End, the arrows, Page Up and
 ///   Down, Insert and Delete and their keypad keys): the hotkey fires from
