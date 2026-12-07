@@ -150,6 +150,7 @@ export global Texts {
     public pure function elevated() -> string { @tr("Auto Clicker can't click into a program running as administrator") }
     public pure function hotkey-taken(hotkey: string) -> string { @tr("hotkey {} does not work: another program uses it", hotkey) }
     public pure function hotkey-refused(hotkey: string, why: string) -> string { @tr("hotkey {} does not work: Windows refused it: {}", hotkey, why) }
+    public pure function hotkey-shares-key(hotkey: string) -> string { @tr("hotkey {} does not work: its key shares a virtual key with another key on Windows", hotkey) }
     public pure function file-missing() -> string { @tr("the file is no longer there") }
     public pure function file-unreadable(why: string) -> string { @tr("the file could not be read: {}", why) }
     public pure function file-too-large(mib: string) -> string { @tr("the file is larger than {} MiB", mib) }

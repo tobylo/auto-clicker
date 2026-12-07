@@ -743,3 +743,6 @@ msgstr "snabbtangenten {} fungerar inte: ett annat program använder den"
 
 msgid "hotkey {} does not work: Windows refused it: {}"
 msgstr "snabbtangenten {} fungerar inte: Windows nekade den: {}"
+
+msgid "hotkey {} does not work: its key shares a virtual key with another key on Windows"
+msgstr "snabbtangenten {} fungerar inte: dess tangent delar virtuell tangent med en annan tangent i Windows"

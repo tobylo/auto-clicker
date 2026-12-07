@@ -168,6 +168,17 @@ fn reserve(hwnd: HWND, active: &Active, operation: u64, bindings: Bindings) -> R
             reserved.refused.push((action, refused, before));
             continue;
         }
+        // A combination held already is checked again: the layouts may
+        // have changed since it was registered.
+        if let Some(why) = super::not_yet(binding) {
+            let old = active.refused_already(action, binding);
+            let refused = Unregistered {
+                hotkey: binding,
+                why,
+            };
+            reserved.refused.push((action, refused, old));
+            continue;
+        }
         if let Some(id) = active.holding(binding) {
             reserved.ids.push((id, action));
             continue;

@@ -103,6 +103,10 @@ pub(super) fn problems() -> Vec<Problem> {
                 hotkey: Binding::parse("Ctrl+Shift+F8").unwrap(),
                 why: NotRegistered::Failed(quoted()),
             },
+            Unregistered {
+                hotkey: Binding::parse("Ctrl+Shift+Enter").unwrap(),
+                why: NotRegistered::SharesKey,
+            },
         ]),
     ];
     all.extend(unavailables().into_iter().map(Problem::Hotkeys));

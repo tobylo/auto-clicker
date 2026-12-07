@@ -166,6 +166,7 @@ impl Said<'_> {
         match &refused.why {
             NotRegistered::Taken => self.texts.invoke_hotkey_taken(hotkey),
             NotRegistered::Failed(why) => self.texts.invoke_hotkey_refused(hotkey, s(why)),
+            NotRegistered::SharesKey => self.texts.invoke_hotkey_shares_key(hotkey),
         }
     }
 

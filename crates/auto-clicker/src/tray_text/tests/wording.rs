@@ -469,4 +469,18 @@ fn windows_hotkey_refusals_name_the_hotkey_and_the_program_in_front() {
         problem::swedish(&taken),
         "snabbtangenten Ctrl+Shift+F7 fungerar inte: ett annat program använder den"
     );
+    let shared = Problem::HotkeysRefused(vec![Unregistered {
+        hotkey: Binding::parse("Ctrl+Shift+Enter").unwrap(),
+        why: NotRegistered::SharesKey,
+    }]);
+    assert_eq!(
+        shared.to_string(),
+        "hotkey Ctrl+Shift+Enter does not work: its key shares a virtual key with another key \
+         on Windows"
+    );
+    assert_eq!(
+        problem::swedish(&shared),
+        "snabbtangenten Ctrl+Shift+Enter fungerar inte: dess tangent delar virtuell tangent med \
+         en annan tangent i Windows"
+    );
 }

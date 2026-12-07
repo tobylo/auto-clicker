@@ -435,7 +435,7 @@ fn each_registration_takes_an_id_of_its_own_and_never_a_live_one() {
 
 #[test]
 fn a_hotkey_on_a_key_that_shares_its_virtual_key_is_not_registered() {
-    let shared = Some(NotRegistered::Failed(SHARED.to_owned().into()));
+    let shared = Some(NotRegistered::SharesKey);
     for text in [
         "Ctrl+Shift+Enter",
         "Ctrl+Shift+KPEnter",
@@ -449,6 +449,16 @@ fn a_hotkey_on_a_key_that_shares_its_virtual_key_is_not_registered() {
         "Ctrl+Shift+PageDown",
         "Ctrl+Shift+Insert",
         "Ctrl+Shift+Delete",
+        "Ctrl+Shift+KP0",
+        "Ctrl+Shift+KP1",
+        "Ctrl+Shift+KP2",
+        "Ctrl+Shift+KP3",
+        "Ctrl+Shift+KP4",
+        "Ctrl+Shift+KP6",
+        "Ctrl+Shift+KP7",
+        "Ctrl+Shift+KP8",
+        "Ctrl+Shift+KP9",
+        "Ctrl+Shift+KPDot",
     ] {
         assert_eq!(not_yet(binding(text)), shared, "{text}");
     }

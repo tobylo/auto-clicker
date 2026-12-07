@@ -1157,30 +1157,24 @@ fn register(hwnd: HWND, wish: &Wish) -> Active {
 /// them.
 fn not_yet(binding: Binding) -> Option<NotRegistered> {
     let key = binding.key();
-    let why = if shares_its_virtual_key(key) {
-        SHARED
-    } else if moves(&layouts_give(key)) {
-        "its key is another key on one of your keyboard layouts"
-    } else {
-        return None;
-    };
-    Some(NotRegistered::Failed(why.to_owned().into()))
+    if shares_its_virtual_key(key) {
+        return Some(NotRegistered::SharesKey);
+    }
+    let why = "its key is another key on one of your keyboard layouts";
+    moves(&layouts_give(key)).then(|| NotRegistered::Failed(why.to_owned().into()))
 }
 
 /// Whether another key the program can send gives `key`'s virtual key on
-/// this thread's layout with a code of its own, so Windows fires a hotkey
-/// on `key` from either and raw input reads them as two keys. A key the
-/// program sends by `key`'s own code (Zenkaku/Hankaku as F24) reads back
-/// as `key` and is no other key here.
+/// this thread's layout or an installed one with a code of its own, so
+/// Windows fires a hotkey on `key` from either and raw input reads them as
+/// two keys. A key the program sends by `key`'s own code (Zenkaku/Hankaku
+/// as F24) reads back as `key` and is no other key here.
 fn shares_its_virtual_key(key: Key) -> bool {
     let own = code(key);
-    set_off_here(key)
+    setting_off(key)
         .into_iter()
         .any(|other| other != key && code(other) != own)
 }
-
-/// Why a hotkey on a key that shares its virtual key is not registered.
-const SHARED: &str = "its key shares a virtual key with another key on Windows";
 
 /// The virtual key each installed layout, and this thread's, gives `key`.
 fn layouts_give(key: Key) -> Vec<Option<u16>> {

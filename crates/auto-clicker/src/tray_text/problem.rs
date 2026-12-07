@@ -173,6 +173,10 @@ fn unregistered(refused: &Unregistered) -> String {
         NotRegistered::Failed(why) => {
             format!("snabbtangenten {hotkey} fungerar inte: Windows nekade den: {why}")
         }
+        NotRegistered::SharesKey => format!(
+            "snabbtangenten {hotkey} fungerar inte: dess tangent delar virtuell tangent med en \
+             annan tangent i Windows"
+        ),
     }
 }
 

@@ -232,7 +232,7 @@ fn a_save_on_a_key_that_shares_its_virtual_key_is_refused_and_the_old_set_stays(
         reading.propose(proposal(operation, wanted)).unwrap();
         let refused = Unregistered {
             hotkey,
-            why: NotRegistered::Failed(SHARED.to_owned().into()),
+            why: NotRegistered::SharesKey,
         };
         assert_eq!(
             next(&received),

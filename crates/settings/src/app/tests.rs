@@ -111,11 +111,17 @@ fn windows_words(said: &Said<'_>) {
             hotkey: ctrl_f9,
             why: NotRegistered::Failed(Quoted::new("Access is denied. (os error 5)")),
         },
+        Unregistered {
+            hotkey: ctrl_f9,
+            why: NotRegistered::SharesKey,
+        },
     ]);
     assert_eq!(
         said.problem(&refused),
         "snabbtangenten Ctrl+F9 fungerar inte: ett annat program använder den; snabbtangenten \
-         Ctrl+F9 fungerar inte: Windows nekade den: Access is denied. (os error 5)"
+         Ctrl+F9 fungerar inte: Windows nekade den: Access is denied. (os error 5); \
+         snabbtangenten Ctrl+F9 fungerar inte: dess tangent delar virtuell tangent med en annan \
+         tangent i Windows"
     );
 }
 
