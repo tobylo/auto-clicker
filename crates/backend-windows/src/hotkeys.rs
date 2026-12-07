@@ -1141,15 +1141,15 @@ fn register(hwnd: HWND, wish: &Wish) -> Active {
 }
 
 /// Why `binding` is not registered, if it is not:
-/// - its key shares its virtual key with another key (Enter and keypad
-///   Enter; Home, End, the arrows, Page Up and Down, Insert and Delete and
-///   their keypad keys): the hotkey fires from either, and Windows does not
-///   say which, so a recording could not tell its press from the other
-///   key's (WN09c);
 /// - the installed layouts give its key different virtual keys: raw input
 ///   would match its stop on this thread's layout alone, and a game with
 ///   another layout in front turns the hotkey off (WN10 matches across
-///   layouts).
+///   layouts);
+/// - otherwise, its key shares its virtual key with another key on one
+///   layout (Enter and keypad Enter; Home, End, the arrows, Page Up and
+///   Down, Insert and Delete and their keypad keys): the hotkey fires from
+///   either, and Windows does not say which, so a recording could not tell
+///   its press from the other key's (WN09c).
 ///
 /// Every other key a binding can name reads back as itself, Alt+PrintScreen
 /// and Ctrl+Pause included (WN09c). Hangeul and Hanja, whose codes from a
@@ -1157,11 +1157,13 @@ fn register(hwnd: HWND, wish: &Wish) -> Active {
 /// them.
 fn not_yet(binding: Binding) -> Option<NotRegistered> {
     let key = binding.key();
-    if shares_its_virtual_key(key) {
-        return Some(NotRegistered::SharesKey);
+    // A key the layouts move first: another key of the other layout then
+    // gives its virtual key there, which is not two keys on one layout.
+    if moves(&layouts_give(key)) {
+        let why = "its key is another key on one of your keyboard layouts";
+        return Some(NotRegistered::Failed(why.to_owned().into()));
     }
-    let why = "its key is another key on one of your keyboard layouts";
-    moves(&layouts_give(key)).then(|| NotRegistered::Failed(why.to_owned().into()))
+    shares_its_virtual_key(key).then_some(NotRegistered::SharesKey)
 }
 
 /// Whether another key the program can send gives `key`'s virtual key on
