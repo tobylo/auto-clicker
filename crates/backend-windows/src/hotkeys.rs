@@ -60,7 +60,6 @@ use crate::watchdog::Table;
 mod place;
 mod rebind;
 mod recording;
-mod twin;
 
 use place::Spot;
 use recording::Recording;
@@ -681,11 +680,9 @@ pub(crate) fn answer(
             session_changed(hwnd);
         }
         // A device's arrival is queued as raw input too (QS_RAWINPUT), so
-        // a held read, or a settling of the keypad keys, waiting for the
-        // queue to empty is tried again; the message goes on to the
-        // default.
+        // a held read waiting for the queue to empty is asked again; the
+        // message goes on to the default.
         WM_INPUT_DEVICE_CHANGE => {
-            settle_twins();
             deliver(owed_reread(hwnd));
             return None;
         }
@@ -711,12 +708,10 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     // the WM_HOTKEY, read before the drain takes others.
     let fired_at = unsafe { GetMessageTime() }.cast_unsigned();
     let fired_place = pointer::message_place();
-    expect_its_key(id, fired_at);
     let (mut sent, mut times): (Vec<Sent>, Vec<u32>) = drain_timed(hwnd)
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
         .unzip();
-    settle_twins();
     let action = ACTIVE.with_borrow(|active| {
         let active = active.as_ref()?;
         let found = active
@@ -795,36 +790,6 @@ fn read_before_the_stop(sent: &mut Vec<Sent>, read: Option<pointer::Placed>) {
 fn before_the_stop(sent: &[Sent]) -> Option<usize> {
     let stop = Some(Action::ToggleRecording);
     sent.iter().rposition(|one| one.firing() == stop)
-}
-
-/// A hotkey of `id` was delivered at tick count `since`: while a recording
-/// runs, the key that set it off is heard as its bound key from then on
-/// ([`twin`]), the raw input drained with it included. A recording the
-/// hotkey starts knows nothing of it: the start does not say what caused
-/// it.
-fn expect_its_key(id: WPARAM, since: u32) {
-    ACTIVE.with_borrow_mut(|active| {
-        let Some(active) = active.as_mut() else {
-            return;
-        };
-        let Some(&(_, action)) = active
-            .ids
-            .iter()
-            .find(|&&(registered, _)| usize::try_from(registered).ok() == Some(id))
-        else {
-            return;
-        };
-        let Some(recording) = active.recording.as_mut() else {
-            return;
-        };
-        let key = active.bindings.binding(action).key();
-        let set_off_by = set_off_here(key).iter().map(|key| key.code()).collect();
-        recording.twins.expect(twin::Delivered {
-            bound: key.code(),
-            set_off_by,
-            since,
-        });
-    });
 }
 
 /// The recording's press of `action` alone: its key repeating while the
@@ -919,20 +884,8 @@ fn input(hwnd: HWND, lparam: LPARAM) {
     TICK.set(unsafe { GetMessageTime() }.cast_unsigned());
     PLACE.set(pointer::message_place());
     let mut sent = heard(hwnd, lparam);
-    settle_twins();
     sent.extend(owed_reread(hwnd));
     deliver(sent);
-}
-
-/// The input queued so far is heard: the recording forgets what it knew
-/// of hotkeys whose key is up ([`twin`]), unless input came meanwhile,
-/// which is heard next and settles it again then.
-fn settle_twins() {
-    ACTIVE.with_borrow_mut(|active| {
-        if let Some(recording) = active.as_mut().and_then(|active| active.recording.as_mut()) {
-            recording.settle_twins(|| !input_queued());
-        }
-    });
 }
 
 /// What a `WM_INPUT` says. A recording the reader no longer names stops
@@ -992,9 +945,8 @@ fn position_before(active: &mut Active) -> Vec<Said> {
         .collect()
 }
 
-/// Input may have gone unheard: what the recording knew of the keys that
-/// set off hotkeys and of the last event is forgotten, and what the user
-/// holds read again.
+/// Input may have gone unheard: what the recording knew of the last event
+/// is forgotten, and what the user holds read again.
 fn input_unheard(active: &mut Active) {
     if let Some(recording) = active.recording.as_mut() {
         recording.unheard();
@@ -1048,25 +1000,17 @@ fn key_input(active: &mut Active, key: &RawKey, keyboard: &mut RawKeyboard<'_>) 
         reread(active);
         return hotkeys(active.registered.own_release(code, keyboard));
     }
-    let heard_as = match &mut active.recording {
-        Some(recording) => recording.twins.hear(twin::KeyEvent {
-            code,
-            down,
-            tick: TICK.get(),
-        }),
-        None => code,
-    };
     let events = active.registered.key(code, down, keyboard);
     let fires = down
         && events
             .iter()
             .any(|event| matches!(event, HotkeyEvent::Fired(_)));
     if fires {
-        return active.fired(events, Some(heard_as));
+        return active.fired(events, Some(code));
     }
     let mut said = Vec::new();
     if active.recording.is_some() {
-        said.push(Said::Heard(Heard::Key(KeyInput::new(heard_as, down))));
+        said.push(Said::Heard(Heard::Key(KeyInput::new(code, down))));
     }
     said.extend(hotkeys(events));
     said
@@ -1196,17 +1140,47 @@ fn register(hwnd: HWND, wish: &Wish) -> Active {
     }
 }
 
-/// Why `binding` is not registered yet, if it is not: raw input would
-/// match its stop on this thread's layout alone, and a game with another
-/// layout in front turns the hotkey off (WN10 matches across layouts).
+/// Why `binding` is not registered, if it is not:
+/// - its key shares its virtual key with another key (Enter and keypad
+///   Enter; Home, End, the arrows, Page Up and Down, Insert and Delete and
+///   their keypad keys): the hotkey fires from either, and Windows does not
+///   say which, so a recording could not tell its press from the other
+///   key's (WN09c);
+/// - the installed layouts give its key different virtual keys: raw input
+///   would match its stop on this thread's layout alone, and a game with
+///   another layout in front turns the hotkey off (WN10 matches across
+///   layouts).
 ///
-/// Every key a binding can name reads back as itself, Alt+PrintScreen and
-/// Ctrl+Pause included (WN09c). Hangeul and Hanja, whose codes from a real
-/// keyboard could not be measured, have no name, so no binding names them.
+/// Every other key a binding can name reads back as itself, Alt+PrintScreen
+/// and Ctrl+Pause included (WN09c). Hangeul and Hanja, whose codes from a
+/// real keyboard could not be measured, have no name, so no binding names
+/// them.
 fn not_yet(binding: Binding) -> Option<NotRegistered> {
-    let why = "its key is another key on one of your keyboard layouts";
-    moves(&layouts_give(binding.key())).then(|| NotRegistered::Failed(why.to_owned().into()))
+    let key = binding.key();
+    let why = if shares_its_virtual_key(key) {
+        SHARED
+    } else if moves(&layouts_give(key)) {
+        "its key is another key on one of your keyboard layouts"
+    } else {
+        return None;
+    };
+    Some(NotRegistered::Failed(why.to_owned().into()))
 }
+
+/// Whether another key the program can send gives `key`'s virtual key on
+/// this thread's layout with a code of its own, so Windows fires a hotkey
+/// on `key` from either and raw input reads them as two keys. A key the
+/// program sends by `key`'s own code (Zenkaku/Hankaku as F24) reads back
+/// as `key` and is no other key here.
+fn shares_its_virtual_key(key: Key) -> bool {
+    let own = code(key);
+    set_off_here(key)
+        .into_iter()
+        .any(|other| other != key && code(other) != own)
+}
+
+/// Why a hotkey on a key that shares its virtual key is not registered.
+const SHARED: &str = "its key shares a virtual key with another key on Windows";
 
 /// The virtual key each installed layout, and this thread's, gives `key`.
 fn layouts_give(key: Key) -> Vec<Option<u16>> {

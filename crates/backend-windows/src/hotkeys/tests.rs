@@ -434,6 +434,30 @@ fn each_registration_takes_an_id_of_its_own_and_never_a_live_one() {
 }
 
 #[test]
+fn a_hotkey_on_a_key_that_shares_its_virtual_key_is_not_registered() {
+    let shared = Some(NotRegistered::Failed(SHARED.to_owned().into()));
+    for text in [
+        "Ctrl+Shift+Enter",
+        "Ctrl+Shift+KPEnter",
+        "Ctrl+Shift+Home",
+        "Ctrl+Shift+End",
+        "Ctrl+Shift+Up",
+        "Ctrl+Shift+Down",
+        "Ctrl+Shift+Left",
+        "Ctrl+Shift+Right",
+        "Ctrl+Shift+PageUp",
+        "Ctrl+Shift+PageDown",
+        "Ctrl+Shift+Insert",
+        "Ctrl+Shift+Delete",
+    ] {
+        assert_eq!(not_yet(binding(text)), shared, "{text}");
+    }
+    assert_eq!(not_yet(binding("Ctrl+Shift+F7")), None);
+    // Zenkaku/Hankaku goes as F24's own code: F24 is no shared key.
+    assert_eq!(not_yet(binding("Ctrl+Alt+Shift+F24")), None);
+}
+
+#[test]
 fn a_key_the_layouts_disagree_on_moves() {
     assert!(moves(&[Some(0x59), Some(0x5a)]));
     assert!(!moves(&[Some(0x75), Some(0x75), Some(0x75)]));

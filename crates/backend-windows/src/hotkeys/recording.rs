@@ -38,7 +38,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RI_MOUSE_WHEEL,
 };
 
-pub(super) use super::twin::Twins;
 use super::{down_as_break, layouts_give, moves, virtual_key};
 use crate::delivery::foreground_takes_input;
 use crate::output::keys::{self, Code};
@@ -108,8 +107,6 @@ pub(super) struct Recording {
     rest: i32,
     /// What the next position is sent against.
     mark: Mark,
-    /// What is known of the keys that set off hotkeys while it runs.
-    pub(super) twins: Twins,
 }
 
 /// What a position is sent against: the last one sent, and the user's
@@ -138,7 +135,6 @@ impl Recording {
             sink,
             rest: 0,
             mark: Mark::default(),
-            twins: Twins::default(),
         })
     }
 
@@ -163,19 +159,10 @@ impl Recording {
         heard
     }
 
-    /// The input queued so far is heard: what is known of the hotkeys on
-    /// keys whose virtual key is up now is forgotten, if `quiet`, asked
-    /// after, says no input came meanwhile ([`Twins::settle`]).
-    pub(super) fn settle_twins(&mut self, quiet: impl FnOnce() -> bool) {
-        let held = |bound| Key::new(bound).and_then(virtual_key).is_some_and(down);
-        self.twins.settle(held, quiet);
-    }
-
-    /// Input may have gone unheard: what it knew of the keys that set off
-    /// hotkeys is forgotten, and of the last event and position, so the
-    /// next position goes at its own event's time.
+    /// Input may have gone unheard: what it knew of the last event and
+    /// position is forgotten, so the next position goes at its own event's
+    /// time.
     pub(super) fn unheard(&mut self) {
-        self.twins = Twins::default();
         self.mark = Mark::default();
     }
 

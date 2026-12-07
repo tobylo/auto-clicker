@@ -212,103 +212,38 @@ fn a_withdrawal_whose_post_was_refused_is_caught_up_after_the_next_message() {
 
 #[test]
 #[ignore = "registers hotkeys, which needs a desktop: run in the WN01 VM through `vm run`"]
-fn a_binding_windows_takes_for_one_already_held_shares_its_registration() {
+fn a_save_on_a_key_that_shares_its_virtual_key_is_refused_and_the_old_set_stays() {
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let enter = binding("Ctrl+Alt+Shift+Enter");
-    let keypad_enter = binding("Ctrl+Alt+Shift+KPEnter");
-    let old = Bindings {
-        toggle_clicking: enter,
-        ..rare()
-    };
     let (thread, _) = started();
     let (first, received) = sink();
-    let reading = thread.remote().read_hotkeys(old, own(), first).unwrap();
+    let reading = thread.remote().read_hotkeys(rare(), own(), first).unwrap();
     next(&received);
     assert_eq!(
         next(&received),
         HotkeyEvent::Status(HotkeyStatus::Available)
     );
-    // Keypad Enter is Enter to Windows: two of one set cannot both hold it.
-    let both = Bindings {
-        toggle_recording: keypad_enter,
-        ..old
-    };
-    reading.propose(proposal(1, both)).unwrap();
-    let shared = Unregistered {
-        hotkey: keypad_enter,
-        why: NotRegistered::Failed("another hotkey here is on the same key".to_owned().into()),
-    };
-    assert_eq!(
-        next(&received),
-        HotkeyEvent::Reserved {
-            operation: 1,
-            refused: Some((Action::ToggleRecording, shared)),
-        }
-    );
-    // In place of Enter it takes Enter's registration, not refused as
-    // taken by this program.
-    let moved = Bindings {
-        toggle_clicking: keypad_enter,
-        ..rare()
-    };
-    reading.propose(proposal(2, moved)).unwrap();
-    assert_eq!(next(&received), reserved(2));
-    reading.commit(proposal(2, moved).unwrap()).unwrap();
-    next(&received);
-    assert_eq!(
-        next(&received),
-        HotkeyEvent::Status(HotkeyStatus::Available)
-    );
-    assert!(!free(enter), "the one registration stays");
+    // Keypad Enter is Enter to Windows, which does not say which fired.
+    for (operation, text) in [(1, "Ctrl+Alt+Shift+Enter"), (2, "Ctrl+Alt+Shift+KPEnter")] {
+        let hotkey = binding(text);
+        let wanted = Bindings {
+            toggle_clicking: hotkey,
+            ..rare()
+        };
+        reading.propose(proposal(operation, wanted)).unwrap();
+        let refused = Unregistered {
+            hotkey,
+            why: NotRegistered::Failed(SHARED.to_owned().into()),
+        };
+        assert_eq!(
+            next(&received),
+            HotkeyEvent::Reserved {
+                operation,
+                refused: Some((Action::ToggleClicking, refused)),
+            }
+        );
+        assert!(free(hotkey), "{text} is not registered");
+    }
+    assert!(!free(rare().toggle_clicking), "the old set stays");
     drop(reading);
-    freed(enter);
-    // A set that holds both already, the second refused, saves a change
-    // elsewhere: the refusal it had refuses nothing.
-    let (again, received) = sink();
-    let reading = thread.remote().read_hotkeys(both, own(), again).unwrap();
-    next(&received);
-    assert!(matches!(
-        next(&received),
-        HotkeyEvent::Status(HotkeyStatus::Refused(_))
-    ));
-    let elsewhere = Bindings {
-        toggle_playback: binding("Ctrl+Alt+Shift+F24"),
-        ..both
-    };
-    reading.propose(proposal(3, elsewhere)).unwrap();
-    assert_eq!(next(&received), reserved(3));
-    drop(reading);
-    freed(enter);
-    // Keypad Enter for clicking beside a recording that holds Enter: the
-    // new alias would leave recording without its hotkey, so it refuses.
-    let working = Bindings {
-        toggle_recording: enter,
-        ..rare()
-    };
-    let (third, received) = sink();
-    let reading = thread.remote().read_hotkeys(working, own(), third).unwrap();
-    next(&received);
-    assert_eq!(
-        next(&received),
-        HotkeyEvent::Status(HotkeyStatus::Available)
-    );
-    let alias = Bindings {
-        toggle_clicking: keypad_enter,
-        ..working
-    };
-    reading.propose(proposal(4, alias)).unwrap();
-    let lost = Unregistered {
-        hotkey: enter,
-        why: NotRegistered::Failed("another hotkey here is on the same key".to_owned().into()),
-    };
-    assert_eq!(
-        next(&received),
-        HotkeyEvent::Reserved {
-            operation: 4,
-            refused: Some((Action::ToggleRecording, lost)),
-        }
-    );
-    drop(reading);
-    freed(enter);
     thread.quit_and_join(JOIN).unwrap();
 }
