@@ -142,7 +142,7 @@ impl Recording {
             id,
             sink,
             rest: 0,
-            mark: Mark::default(),
+            mark: Mark::after(crate::screens::notices()),
         })
     }
 
@@ -228,6 +228,16 @@ impl Recording {
 }
 
 impl Mark {
+    /// What the first position is sent against, `notice` display notices
+    /// read when the recording starts: a notice before it shows breaks the
+    /// pairing as any notice does.
+    pub(super) fn after(notice: u64) -> Mark {
+        Mark {
+            notice: Some(notice),
+            ..Mark::default()
+        }
+    }
+
     /// The tick count of the user's event before the one being handled,
     /// the time a position before that one goes at: none, for its own
     /// event's time, before the first, after the pointer was read hidden,

@@ -613,6 +613,17 @@ fn lost_input_during_the_modifier_wait_loses_it() {
 }
 
 #[test]
+fn a_watch_arriving_after_the_wait_was_lost_does_not_wait_again() {
+    let mut keyboard = holding(&[CTRL]);
+    let mut hotkeys = registered();
+    hotkeys.hotkey(CLICKING, &mut keyboard);
+    assert_eq!(hotkeys.input_lost(&mut keyboard), [ReleaseLost]);
+    // The controller's watch comes after, with Ctrl up by then.
+    keyboard.down.clear();
+    assert_eq!(hotkeys.watch(WAITING, &mut keyboard), []);
+}
+
+#[test]
 fn a_hotkey_whose_key_is_already_up_waits_for_no_other_half() {
     const F8: u16 = 66;
     let playback = Action::TogglePlayback;

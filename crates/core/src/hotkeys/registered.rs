@@ -85,7 +85,8 @@ pub struct Registered {
     /// [`HotkeyEvent::ModifiersReleased`] or [`HotkeyEvent::ReleaseLost`]
     /// is owed.
     owed: bool,
-    /// The modifiers were reported up since the last activation.
+    /// The last activation's wait was answered (its modifiers reported up,
+    /// or the wait lost): a watch arriving after does not wait again.
     released: bool,
     /// Stops raw input counted whose hotkey may still come for the same
     /// press.
@@ -225,6 +226,8 @@ impl Registered {
         let mut events = Vec::new();
         if self.owed {
             self.owed = false;
+            // Answered: a watch arriving later does not wait again.
+            self.released = true;
             events.push(HotkeyEvent::ReleaseLost);
         }
         if self.reading {
@@ -242,6 +245,8 @@ impl Registered {
         let mut events = Vec::new();
         if self.owed {
             self.owed = false;
+            // Answered: a watch arriving later does not wait again.
+            self.released = true;
             events.push(HotkeyEvent::ReleaseLost);
         }
         self.settle(keyboard, &mut events);

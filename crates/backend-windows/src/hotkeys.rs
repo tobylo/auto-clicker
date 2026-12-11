@@ -405,6 +405,8 @@ thread_local! {
     static DESKTOP_HOOK: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     /// A held read is owed to the recording ([`owed_reread`]).
     static REREAD: Cell<bool> = const { Cell::new(false) };
+    /// Raw input was lost while a hotkey's queue was drained ([`hotkey`]).
+    static LOST: Cell<bool> = const { Cell::new(false) };
     /// The tick count of the input the thread handles now: what it hears
     /// is stamped with it ([`with_active`]).
     static TICK: Cell<u32> = const { Cell::new(0) };
@@ -666,6 +668,7 @@ pub(crate) fn session_changed(hwnd: HWND) {
 /// unheard. The hotkeys' matcher keeps the keys it followed: setting them
 /// right after a loss needs a state of not knowing that it does not have.
 fn input_lost(active: &mut Active, keyboard: &mut RawKeyboard<'_>) -> Vec<Said> {
+    LOST.set(true);
     input_unheard(active);
     hotkeys(active.registered.input_lost(keyboard))
 }
@@ -721,6 +724,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     // the WM_HOTKEY, read before the drain takes others.
     let fired_at = unsafe { GetMessageTime() }.cast_unsigned();
     let fired_place = pointer::message_place();
+    LOST.set(false);
     let (mut sent, mut times): (Vec<Sent>, Vec<u32>) = drain_timed(hwnd)
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
@@ -743,7 +747,12 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
                 with_active(hwnd, |active, _| press_alone(active, action))
             }
             None => with_active(hwnd, |active, keyboard| {
-                let events = active.registered.hotkey(action, keyboard);
+                let mut events = active.registered.hotkey(action, keyboard);
+                // Input lost in the drain may be from after this press: a
+                // modifier may have gone down unheard, so its wait is lost.
+                if LOST.replace(false) {
+                    events.extend(active.registered.input_lost(keyboard));
+                }
                 active.fired(events, None)
             }),
         },

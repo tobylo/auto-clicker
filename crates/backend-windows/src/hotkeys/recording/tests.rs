@@ -200,6 +200,18 @@ fn a_fresh_recordings_first_event_with_no_position_stands_before_the_next() {
 }
 
 #[test]
+fn a_display_notice_before_a_fresh_recordings_first_position_breaks_the_pairing() {
+    let screens = one_screen();
+    let mut fresh = recording();
+    fresh.mark = Mark::after(0);
+    assert!(fresh.place(Read::Unplaced, 500).is_none());
+    let mut placed = read_at(4, 4, &screens).unwrap();
+    placed.notice = 1;
+    let (_, before) = fresh.place(Read::Shown(placed), 900).unwrap();
+    assert_eq!(before, None);
+}
+
+#[test]
 fn a_read_that_cannot_be_placed_keeps_the_last_position_sent() {
     // Input from before a display notice's reading: nothing is sent, the
     // pointer is not taken for hidden, and the next read where the last
