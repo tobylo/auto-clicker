@@ -224,7 +224,7 @@ fn no_position_is_recorded_while_the_pointer_is_hidden() {
             true => hiding_in_front(),
             false => in_front(false),
         };
-        let before = saved(&home).len();
+        let before = names(&home);
         combination(F7);
         // Read with the pointer on the tray icon: it goes back over the
         // window.
@@ -237,7 +237,7 @@ fn no_position_is_recorded_while_the_pointer_is_hidden() {
         desktop::click_moving(by(5, 5)).unwrap();
         sleep(Duration::from_millis(200));
         combination(F7);
-        let recording = wait_for("the recording saved", || newer(&home, before));
+        let recording = wait_for("the recording saved", || newer(&home, &before));
         println!("hiding: {hiding}: {}", shape(&recording));
         assert!(recording.contains(r#""move""#), "{}", shape(&recording));
         has(&recording, PRESS_LEFT, 1);
@@ -267,9 +267,23 @@ fn hiding_in_front() -> desktop::Front {
     front
 }
 
-/// The newest recording saved, once there are more than `before`: each
-/// is named by its time, so the newest is the last. Nothing is removed.
-fn newer(home: &Home, before: usize) -> Option<String> {
-    let mut all = saved(home);
-    if all.len() > before { all.pop() } else { None }
+/// The names of the recordings saved so far.
+fn names(home: &Home) -> Vec<std::ffi::OsString> {
+    let recordings = home.0.join(r"local\auto-clicker\recordings");
+    std::fs::read_dir(recordings)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect()
+}
+
+/// The recording saved since the names `before` were read, once there is
+/// one. Nothing is removed.
+fn newer(home: &Home, before: &[std::ffi::OsString]) -> Option<String> {
+    let recordings = home.0.join(r"local\auto-clicker\recordings");
+    // A recording is written under another name first, then renamed.
+    let saved = |name: &std::ffi::OsString| name.to_string_lossy().ends_with(".json");
+    let name = names(home)
+        .into_iter()
+        .find(|name| saved(name) && !before.contains(name))?;
+    std::fs::read_to_string(recordings.join(name)).ok()
 }

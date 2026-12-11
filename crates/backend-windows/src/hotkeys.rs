@@ -651,12 +651,17 @@ pub(crate) fn end(hwnd: HWND) {
 /// the keys followed are forgotten (core's [`Registered::session_changed`]),
 /// and a recording reads what the user holds again.
 pub(crate) fn session_changed(hwnd: HWND) {
-    let mut sent = with_active(hwnd, |active, keyboard| {
-        input_unheard(active);
-        hotkeys(active.registered.session_changed(keyboard))
-    });
+    let mut sent = with_active(hwnd, keys_forgotten);
     sent.extend(owed_reread(hwnd));
     deliver(sent);
+}
+
+/// Key events may have gone unheard (a session change, or raw input lost):
+/// the recording forgets its last event and reads what is held again, and
+/// the hotkeys forget the keys they followed and read them again.
+fn keys_forgotten(active: &mut Active, keyboard: &mut RawKeyboard<'_>) -> Vec<Said> {
+    input_unheard(active);
+    hotkeys(active.registered.session_changed(keyboard))
 }
 
 /// What the window answers to a hotkey's or the keyboard's message;
@@ -900,12 +905,7 @@ fn heard(hwnd: HWND, lparam: LPARAM) -> Vec<Sent> {
     let raw = match raw_input::read(lparam) {
         Ok(Some(raw)) => raw,
         Ok(None) => return Vec::new(),
-        Err(Unread) => {
-            return with_active(hwnd, |active, _| {
-                input_unheard(active);
-                Vec::new()
-            });
-        }
+        Err(Unread) => return with_active(hwnd, keys_forgotten),
     };
     with_active(hwnd, |active, keyboard| {
         let mut said = match raw.marked() {
@@ -1327,8 +1327,13 @@ fn registered_key(binding: Binding) -> Option<u16> {
 /// so a key another layout maps there (Z for a Y) stops nothing Windows
 /// would not.
 fn set_off_here(binding: Binding) -> Vec<Key> {
-    let key = binding.key();
-    let Some(vk) = registered_key(binding) else {
+    set_off_by(binding.key(), registered_key(binding))
+}
+
+/// The keys that set off a hotkey on `key` registered with virtual key
+/// `vk`, on this thread's layout ([`set_off_here`]).
+fn set_off_by(key: Key, vk: Option<u16>) -> Vec<Key> {
+    let Some(vk) = vk else {
         return vec![key];
     };
     let mut keys = vec![key];
@@ -1343,8 +1348,13 @@ fn set_off_here(binding: Binding) -> Vec<Key> {
 /// key itself whatever it maps to. A layout installed later is not covered
 /// until the hotkeys are registered again.
 fn setting_off(binding: Binding) -> Vec<Key> {
-    let key = binding.key();
-    let Some(vk) = registered_key(binding) else {
+    setting_off_by(binding.key(), registered_key(binding))
+}
+
+/// The keys whose press sets off a hotkey on `key` registered with virtual
+/// key `vk`, on any installed layout ([`setting_off`]).
+fn setting_off_by(key: Key, vk: Option<u16>) -> Vec<Key> {
+    let Some(vk) = vk else {
         return vec![key];
     };
     let layouts = layouts();

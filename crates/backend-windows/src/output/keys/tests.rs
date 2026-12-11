@@ -112,8 +112,11 @@ fn alt_printscreen_and_ctrl_pause_read_back_as_the_keys_they_are() {
     // No key is sent as either code.
     // Scroll Lock sent by its virtual key with the extended flag is no
     // Pause; a window message's code with no virtual key is.
-    assert_eq!(key(0x46, true, 0x91), None);
+    assert_eq!(key(0x46, true, 0x91), Some(named("scrolllock")));
     assert_eq!(key(0x46, true, 0), Some(named("pause")));
+    // Raw input's value for no virtual key counts as none.
+    assert_eq!(key(0x46, true, 0xff), Some(named("pause")));
+    assert_eq!(key(0x54, false, 0xff), Some(named("sysrq")));
     for (sent, _, _) in RECEIVED_AS {
         assert!(TABLE.iter().all(|(_, code)| code != sent), "{sent:?}");
     }

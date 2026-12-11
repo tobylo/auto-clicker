@@ -20,7 +20,8 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
 
 use super::{
-    Active, Combinations, RawKeyboard, Said, combination, register_one, set_off_here, setting_off,
+    Active, Combinations, RawKeyboard, Said, combination, register_one, registered_key, set_off_by,
+    setting_off_by,
 };
 
 /// The hotkey ids a program may use run from 0 to 0xBFFF; 0 is left out.
@@ -74,6 +75,17 @@ impl Reserved {
             .then(|| {
                 NotRegistered::Failed("another hotkey here is on the same key".to_owned().into())
             })
+    }
+
+    /// The virtual key the registration holding `binding` was made with,
+    /// if one holds it.
+    fn held_key(&self, binding: Binding) -> Option<u16> {
+        let &(id, _) = self
+            .ids
+            .iter()
+            .find(|&&(_, action)| self.bindings.binding(action) == binding)?;
+        let &(_, (_, vk)) = self.combinations.iter().find(|&&(held, _)| held == id)?;
+        u16::try_from(vk).ok()
     }
 
     /// The first refusal of a combination the active set does not bind.
@@ -239,15 +251,24 @@ fn commit(
         .iter()
         .map(|&(_, action)| (action, bindings.binding(action)))
         .collect();
+    // The keys come from the virtual key each registration holds, which a
+    // layout changed since the reservation does not move.
+    let held = |binding: Binding| {
+        reserved
+            .held_key(binding)
+            .or_else(|| registered_key(binding))
+    };
+    let triggers = Triggers::bound(&bindings, |binding| {
+        setting_off_by(binding.key(), held(binding))
+    });
     // Only the matcher changes: the recording, and the keyboard read for
     // it, stay. Nothing is watched until the slot says so again.
     active.registered.end(keyboard);
-    active.registered = Registered::new(taken, set_off_here);
+    active.registered = Registered::new(taken, |binding| set_off_by(binding.key(), held(binding)));
     active.watching = Watching::default();
     active.ids = reserved.ids;
     active.combinations = reserved.combinations;
     active.bindings = bindings;
-    let triggers = Triggers::bound(&bindings, setting_off);
     let refused: Vec<Unregistered> = reserved
         .refused
         .into_iter()

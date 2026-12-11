@@ -264,7 +264,7 @@ fn a_new_display_mode_is_read_again_and_told() {
 }
 
 #[test]
-fn input_posted_before_the_corner_moved_or_in_its_tick_has_no_screens() {
+fn input_posted_before_the_screens_were_read_or_in_that_tick_has_no_screens() {
     let now = 1_000;
     // Never moved: any input.
     assert!(!posted_before(990, now, None));
@@ -307,4 +307,9 @@ fn only_a_reading_of_other_screens_replaces_the_one_kept() {
     assert!(!same_screens(None, Some(&kept)));
     assert!(!same_screens(Some(&kept), None));
     assert!(same_screens(None, None));
+    // The one kept stays, layout and all, while a reading is the same.
+    let again = kept_reading(Some(at(&[[0, 0, 1920, 1080]])), Some(kept.clone())).unwrap();
+    assert!(Arc::ptr_eq(&again.layout, &kept.layout));
+    let other = kept_reading(Some(moved.clone()), Some(kept)).unwrap();
+    assert!(Arc::ptr_eq(&other.layout, &moved.layout));
 }
