@@ -42,7 +42,7 @@ use super::{down_as_break, layouts_give, moves, virtual_key};
 use crate::delivery::foreground_takes_input;
 use crate::output::keys::{self, Code};
 use crate::output::received_key;
-use crate::pointer::Placed;
+use crate::pointer::{Placed, Read};
 use crate::raw_input::{self, Holder, RawMouse};
 use crate::watchdog::Table;
 
@@ -118,10 +118,10 @@ pub(super) struct Mark {
     /// The tick count of the user's last event, since the pointer was last
     /// read hidden.
     last_event: Option<u32>,
-    /// The screens the pointer was last read on: a position read on other
-    /// screens goes at its own event's time, since the pointer may have
-    /// been put elsewhere as they changed.
-    screens: Option<Arc<Layout>>,
+    /// The display notices read until the pointer was last read: a
+    /// position read after another goes at its own event's time, since the
+    /// pointer may have been put elsewhere as the screens changed.
+    notice: Option<u64>,
 }
 
 impl Recording {
@@ -172,12 +172,18 @@ impl Recording {
 
     /// The position `read` before the user's event at tick count `tick`,
     /// and the tick count of the event before it, whose time it goes at
-    /// ([`Mark::place`]); none where it goes at its own event's time.
-    pub(super) fn place(
-        &mut self,
-        read: Option<Placed>,
-        tick: u32,
-    ) -> Option<(Heard, Option<u32>)> {
+    /// ([`Mark::place`]); none where it goes at its own event's time. A
+    /// read that cannot be placed sends nothing and forgets nothing of the
+    /// last position sent: the next goes after this event.
+    pub(super) fn place(&mut self, read: Read, tick: u32) -> Option<(Heard, Option<u32>)> {
+        let read = match read {
+            Read::Shown(placed) => Some(placed),
+            Read::Hidden => None,
+            Read::Unplaced => {
+                self.mark.followed_by(tick);
+                return None;
+            }
+        };
         self.mark.read_on(read.as_ref());
         let before = self.mark.event_before();
         self.mark.followed_by(tick);
@@ -224,20 +230,16 @@ impl Mark {
         self.last_event
     }
 
-    /// The pointer was `read` (on its screens): read on screens other than
-    /// the last read, the event before is forgotten.
+    /// The pointer was `read`: read after a display notice the last read
+    /// came before, the event before is forgotten.
     fn read_on(&mut self, read: Option<&Placed>) {
         let Some(read) = read else {
             return;
         };
-        let other = self
-            .screens
-            .as_ref()
-            .is_some_and(|screens| !Arc::ptr_eq(screens, &read.on));
-        if other {
+        if self.notice.is_some_and(|notice| notice != read.notice) {
             self.last_event = None;
         }
-        self.screens = Some(Arc::clone(&read.on));
+        self.notice = Some(read.notice);
     }
 
     /// The user's event at `tick` was heard: the next one's position goes
@@ -256,7 +258,7 @@ impl Mark {
     /// read (`None`) is forgotten, with the event before it, so the first
     /// read after it is sent, at its own event's time.
     pub(super) fn place(&mut self, read: Option<Placed>) -> Option<Heard> {
-        let Some(Placed { point, on }) = read else {
+        let Some(Placed { point, on, notice }) = read else {
             self.placed = None;
             self.last_event = None;
             return None;
@@ -267,13 +269,13 @@ impl Mark {
             return None;
         }
         self.sent(point, &on);
-        Some(position(Placed { point, on }))
+        Some(position(Placed { point, on, notice }))
     }
 }
 
 /// What the recording hears of the pointer `read`.
 pub(super) fn position(read: Placed) -> Heard {
-    let Placed { point, on } = read;
+    let Placed { point, on, .. } = read;
     Heard::Position {
         point,
         by: PointerSource::Windows,

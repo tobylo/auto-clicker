@@ -405,6 +405,9 @@ thread_local! {
     static DESKTOP_HOOK: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     /// A held read is owed to the recording ([`owed_reread`]).
     static REREAD: Cell<bool> = const { Cell::new(false) };
+    /// The hotkeys are to read the keys again, raw input having been lost
+    /// ([`input_lost`]).
+    static RESEED: Cell<bool> = const { Cell::new(false) };
     /// The tick count of the input the thread handles now: what it hears
     /// is stamped with it ([`with_active`]).
     static TICK: Cell<u32> = const { Cell::new(0) };
@@ -651,17 +654,25 @@ pub(crate) fn end(hwnd: HWND) {
 /// the keys followed are forgotten (core's [`Registered::session_changed`]),
 /// and a recording reads what the user holds again.
 pub(crate) fn session_changed(hwnd: HWND) {
-    let mut sent = with_active(hwnd, keys_forgotten);
+    let mut sent = with_active(hwnd, |active, keyboard| {
+        input_unheard(active);
+        hotkeys(active.registered.session_changed(keyboard))
+    });
     sent.extend(owed_reread(hwnd));
     deliver(sent);
 }
 
-/// Key events may have gone unheard (a session change, or raw input lost):
-/// the recording forgets its last event and reads what is held again, and
-/// the hotkeys forget the keys they followed and read them again.
-fn keys_forgotten(active: &mut Active, keyboard: &mut RawKeyboard<'_>) -> Vec<Said> {
+/// Raw input was lost (Windows would not hand an event over, or a keyboard
+/// overran): the recording forgets its last event and reads what is held
+/// again, and the hotkeys forget the keys they followed and read them
+/// again, both once the input queued now is handled ([`owed_reread`]): a
+/// key pressed after the loss and still queued is then heard as pressed,
+/// not read as held already, and a hotkey message still queued keeps its
+/// pairing with the raw press that came first.
+fn input_lost(active: &mut Active) -> Vec<Said> {
     input_unheard(active);
-    hotkeys(active.registered.session_changed(keyboard))
+    RESEED.set(true);
+    Vec::new()
 }
 
 /// What the window answers to a hotkey's or the keyboard's message;
@@ -757,7 +768,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     }
     sent.extend(fired);
     if stops {
-        let read = pointer::read(PLACE.get(), TICK.get());
+        let read = pointer::read(PLACE.get(), TICK.get()).shown();
         read_before_the_stop(&mut sent, read);
     }
     // After the press that fired: the hotkey's key is down, and the
@@ -905,7 +916,7 @@ fn heard(hwnd: HWND, lparam: LPARAM) -> Vec<Sent> {
     let raw = match raw_input::read(lparam) {
         Ok(Some(raw)) => raw,
         Ok(None) => return Vec::new(),
-        Err(Unread) => return with_active(hwnd, keys_forgotten),
+        Err(Unread) => return with_active(hwnd, |active, _| input_lost(active)),
     };
     with_active(hwnd, |active, keyboard| {
         let mut said = match raw.marked() {
@@ -965,12 +976,29 @@ fn reread(active: &Active) {
     }
 }
 
-/// The held read owed, if one is, once no raw input is queued, so what
-/// the state shows follows what was heard before it; until then each raw
-/// input message handled (`WM_INPUT`, `WM_INPUT_DEVICE_CHANGE`) asks again. Nothing is taken from the queue here, so
-/// hotkeys and input keep the order the loop gives them.
+/// What is owed once no raw input or hotkey is queued, so what the state
+/// shows follows what was heard before it: the hotkeys' read of the keys
+/// after lost input, and the recording's held read. Until then each raw
+/// input message handled (`WM_INPUT`, `WM_INPUT_DEVICE_CHANGE`) asks
+/// again. Nothing is taken from the queue here, so hotkeys and input keep
+/// the order the loop gives them.
 fn owed_reread(hwnd: HWND) -> Vec<Sent> {
-    if !REREAD.get() || input_queued() {
+    if input_queued() {
+        return Vec::new();
+    }
+    let mut sent = Vec::new();
+    if RESEED.replace(false) {
+        sent = with_active(hwnd, |active, keyboard| {
+            hotkeys(active.registered.session_changed(keyboard))
+        });
+    }
+    sent.extend(owed_held_read(hwnd));
+    sent
+}
+
+/// The recording's held read, if one is owed ([`owed_reread`]).
+fn owed_held_read(hwnd: HWND) -> Vec<Sent> {
+    if !REREAD.get() {
         return Vec::new();
     }
     TICK.set(tick_now());

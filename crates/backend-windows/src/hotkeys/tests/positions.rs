@@ -79,6 +79,7 @@ fn the_stop_read_goes_right_before_its_press_at_its_own_time() {
         Some(Placed {
             point: Point { x: 5, y: 1 },
             on: Arc::clone(&screens),
+            notice: 0,
         })
     };
     let stop = Action::ToggleRecording;

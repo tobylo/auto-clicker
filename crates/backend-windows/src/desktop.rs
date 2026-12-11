@@ -699,9 +699,9 @@ fn mouse_input(at: Point, flags: u32) -> INPUT {
 }
 
 /// Sends `press` and `release` in one go; when Windows takes the press
-/// alone (the desktop switched between them), the release is sent again
-/// until it goes, for up to a minute, so the button the press put down
-/// does not stay down.
+/// alone (the desktop switched between them), a thread of its own sends
+/// the release until it goes, however long the desktop stays away, so the
+/// button the press put down does not stay down.
 #[allow(unsafe_code)]
 fn send_press_and_release(press: &INPUT, release: &INPUT) -> io::Result<()> {
     let both = [*press, *release];
@@ -711,10 +711,12 @@ fn send_press_and_release(press: &INPUT, release: &INPUT) -> io::Result<()> {
         2 => Ok(()),
         1 => {
             let failed = io::Error::last_os_error();
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-            while send(release).is_err() && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
+            let release = *release;
+            std::thread::spawn(move || {
+                while send(&release).is_err() {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            });
             Err(failed)
         }
         _ => Err(io::Error::last_os_error()),

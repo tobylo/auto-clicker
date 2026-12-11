@@ -51,6 +51,15 @@ thread_local! {
     /// a display notice: input posted before then may carry places on
     /// screens that have changed since, back and forth too.
     static MOVED: Cell<Option<u64>> = const { Cell::new(None) };
+    /// How many display notices the thread has read the screens for.
+    static NOTICES: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many display notices the message thread has read the screens for:
+/// a position read under another count may be after the pointer was put
+/// elsewhere, even if the screens came back as they were.
+pub(crate) fn notices() -> u64 {
+    NOTICES.get()
 }
 
 /// The screens as the message thread last read them, for the place of an
@@ -91,6 +100,7 @@ fn since_boot() -> u64 {
 pub(crate) fn keep(remote: &Remote) -> bool {
     let read = read();
     MOVED.set(Some(since_boot()));
+    NOTICES.set(NOTICES.get().wrapping_add(1));
     let kept = PLACING.take();
     PLACING.set(kept_reading(read.as_ref().ok().cloned(), kept));
     remote.keep_screens(read.map(|screens| Layout::clone(&screens.layout)))

@@ -41,7 +41,7 @@ fn a_position_is_counted_from_the_virtual_desktops_corner() {
         ((0, -201), None),
     ];
     for (at, expected) in cases {
-        let placed = place(SHOWING, at, &screens);
+        let placed = place(SHOWING, at, &screens, 0).shown();
         assert_eq!(
             placed.as_ref().map(|placed| placed.point),
             expected,
@@ -54,7 +54,7 @@ fn a_position_is_counted_from_the_virtual_desktops_corner() {
     }
     // Below the left monitor, where no monitor is: placed, and the recorder
     // drops it, since the layout does not hold it.
-    let gap = place(SHOWING, (-640, 900), &screens).unwrap();
+    let gap = place(SHOWING, (-640, 900), &screens, 0).shown().unwrap();
     assert!(!gap.on.holds(gap.point));
 }
 
@@ -69,7 +69,9 @@ fn a_hidden_or_suppressed_pointer_has_no_position() {
     ];
     for (flags, has) in cases {
         assert_eq!(shown(flags), has, "{flags:#x}");
-        assert_eq!(place(flags, (0, 0), &screens).is_some(), has, "{flags:#x}");
+        let read = place(flags, (0, 0), &screens, 0);
+        assert_eq!(matches!(read, Read::Shown(_)), has, "{flags:#x}");
+        assert_eq!(matches!(read, Read::Hidden), !has, "{flags:#x}");
     }
 }
 
@@ -87,4 +89,13 @@ fn a_messages_place_is_two_signed_halves() {
     assert_eq!(unpack(0x0064_00C8), (200, 100));
     // Left of and above the primary monitor.
     assert_eq!(unpack(0xFF38_FB00), (-1280, -200));
+}
+
+#[test]
+fn a_shown_pointer_off_the_corner_is_unplaced_not_hidden() {
+    let screens = left_of_the_primary();
+    assert!(matches!(
+        place(SHOWING, (-1281, 0), &screens, 0),
+        Read::Unplaced
+    ));
 }

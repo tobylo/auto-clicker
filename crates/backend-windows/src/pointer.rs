@@ -29,25 +29,50 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::dpi::per_monitor_aware;
 use crate::screens::{self, Screens};
 
-/// A position read, and the screens it was placed on.
+/// A position read, the screens it was placed on, and the display notices
+/// read until then ([`screens::notices`]).
 #[derive(Clone, Debug)]
 pub(crate) struct Placed {
     pub(crate) point: Point,
     pub(crate) on: Arc<Layout>,
+    pub(crate) notice: u64,
+}
+
+/// What a read of the pointer says.
+#[derive(Clone, Debug)]
+pub(crate) enum Read {
+    /// It shows, here.
+    Shown(Placed),
+    /// Windows says it is hidden or suppressed.
+    Hidden,
+    /// It cannot be placed: Windows cannot say whether it shows, the
+    /// screens are not known for the message's time, it is off their
+    /// corner, or the thread is not per-monitor DPI aware.
+    Unplaced,
+}
+
+impl Read {
+    /// Where it shows, if it does.
+    pub(crate) fn shown(self) -> Option<Placed> {
+        match self {
+            Read::Shown(placed) => Some(placed),
+            Read::Hidden | Read::Unplaced => None,
+        }
+    }
 }
 
 /// The pointer at `at`, the place of a message posted at tick count
-/// `posted`, on the screens the thread last read; `None` while it is
-/// hidden, when Windows cannot say whether it shows, off the screens'
-/// corner, for a message posted before the corner last moved
-/// ([`screens::placing`]), or when the thread is not per-monitor DPI
-/// aware, whose places would be in scaled pixels.
-pub(crate) fn read(at: (i32, i32), posted: u32) -> Option<Placed> {
+/// `posted`, on the screens the thread last read ([`screens::placing`]),
+/// where the thread is per-monitor DPI aware: otherwise places would be in
+/// scaled pixels.
+pub(crate) fn read(at: (i32, i32), posted: u32) -> Read {
     if !per_monitor_aware() {
-        return None;
+        return Read::Unplaced;
     }
-    let screens = screens::placing(posted)?;
-    place(cursor_flags()?, at, &screens)
+    let (Some(screens), Some(flags)) = (screens::placing(posted), cursor_flags()) else {
+        return Read::Unplaced;
+    };
+    place(flags, at, &screens, screens::notices())
 }
 
 /// Where the pointer was when the message this thread took last was
@@ -69,14 +94,19 @@ fn unpack(packed: u32) -> (i32, i32) {
     (half(packed), half(packed >> 16))
 }
 
-/// A read of `flags` at `at`, on `screens`.
-fn place(flags: u32, at: (i32, i32), screens: &Screens) -> Option<Placed> {
+/// A read of `flags` at `at`, on `screens`, after `notice` display
+/// notices.
+fn place(flags: u32, at: (i32, i32), screens: &Screens, notice: u64) -> Read {
     if !shown(flags) {
-        return None;
+        return Read::Hidden;
     }
-    Some(Placed {
-        point: from_corner(at, screens.corner)?,
+    let Some(point) = from_corner(at, screens.corner) else {
+        return Read::Unplaced;
+    };
+    Read::Shown(Placed {
+        point,
         on: Arc::clone(&screens.layout),
+        notice,
     })
 }
 

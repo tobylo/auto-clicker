@@ -271,9 +271,9 @@ pub fn key(scan: u8, extended: bool, virtual_key: u16) -> Option<Key> {
     let received = Code::Scan { scan, extended };
     let code = if virtual_key == VK_PAUSE {
         PAUSE
-    } else if virtual_key == VK_SCROLL {
-        // Whatever scan code it came with: another program may send it by
-        // its virtual key with the extended flag, read as E0 46, Break's.
+    } else if virtual_key == VK_SCROLL && scan == 0x46 {
+        // Another program may send it by its virtual key with the extended
+        // flag, read as E0 46, Break's code.
         SCROLLLOCK
     } else if scan == 0x45 {
         NUMLOCK

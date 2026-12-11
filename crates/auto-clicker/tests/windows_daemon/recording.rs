@@ -285,5 +285,7 @@ fn newer(home: &Home, before: &[std::ffi::OsString]) -> Option<String> {
     let name = names(home)
         .into_iter()
         .find(|name| saved(name) && !before.contains(name))?;
-    std::fs::read_to_string(recordings.join(name)).ok()
+    let path = recordings.join(name);
+    let read = std::fs::read_to_string(&path);
+    Some(read.unwrap_or_else(|err| panic!("{}: {err}", path.display())))
 }

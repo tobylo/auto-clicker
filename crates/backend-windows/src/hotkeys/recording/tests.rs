@@ -89,7 +89,13 @@ fn read_at(x: u32, y: u32, screens: &Arc<Layout>) -> Option<Placed> {
     Some(Placed {
         point: Point { x, y },
         on: Arc::clone(screens),
+        notice: 0,
     })
+}
+
+/// The pointer read showing at (`x`, `y`) on `screens`.
+fn shown_at(x: u32, y: u32, screens: &Arc<Layout>) -> Read {
+    Read::Shown(read_at(x, y, screens).unwrap())
 }
 
 /// Where a position heard says the pointer was.
@@ -137,14 +143,14 @@ fn a_position_goes_at_the_time_of_the_event_before_its_own() {
     let mut recording = recording();
     let before = |placed: Option<(Heard, Option<u32>)>| placed.map(|(_, before)| before);
     // The first: at its own event's time.
-    let first = recording.place(read_at(1, 1, &screens), 500);
+    let first = recording.place(shown_at(1, 1, &screens), 500);
     assert_eq!(before(first), Some(None));
-    let second = recording.place(read_at(2, 1, &screens), 530);
+    let second = recording.place(shown_at(2, 1, &screens), 530);
     assert_eq!(before(second), Some(Some(500)));
     // Unchanged, so nothing sent, but its event still counts.
-    let unchanged = recording.place(read_at(2, 1, &screens), 560);
+    let unchanged = recording.place(shown_at(2, 1, &screens), 560);
     assert_eq!(before(unchanged), None);
-    let last = recording.place(read_at(3, 1, &screens), 900);
+    let last = recording.place(shown_at(3, 1, &screens), 900);
     assert_eq!(before(last), Some(Some(560)));
 }
 
@@ -152,24 +158,44 @@ fn a_position_goes_at_the_time_of_the_event_before_its_own() {
 fn after_input_went_unheard_a_position_goes_at_its_own_event() {
     let screens = one_screen();
     let mut recording = recording();
-    assert!(recording.place(read_at(1, 1, &screens), 500).is_some());
+    assert!(recording.place(shown_at(1, 1, &screens), 500).is_some());
     recording.unheard();
     // Sent though unchanged, at its own event's time.
-    let (_, before) = recording.place(read_at(1, 1, &screens), 900).unwrap();
+    let (_, before) = recording.place(shown_at(1, 1, &screens), 900).unwrap();
     assert_eq!(before, None);
 }
 
 #[test]
-fn the_first_position_on_other_screens_goes_at_its_own_event() {
-    // So a pointer put elsewhere as the screens changed is not credited to
-    // the event before.
-    let (screens, other) = (one_screen(), one_screen());
+fn the_first_position_after_a_display_notice_goes_at_its_own_event() {
+    // So a pointer put elsewhere as the screens changed, even if they came
+    // back as they were, is not credited to the event before.
+    let screens = one_screen();
+    let after_notice = |x| {
+        let mut placed = read_at(x, 1, &screens).unwrap();
+        placed.notice = 1;
+        Read::Shown(placed)
+    };
     let mut recording = recording();
-    assert!(recording.place(read_at(1, 1, &screens), 500).is_some());
-    let (_, before) = recording.place(read_at(2, 1, &other), 2_000).unwrap();
+    assert!(recording.place(shown_at(1, 1, &screens), 500).is_some());
+    let (_, before) = recording.place(after_notice(2), 2_000).unwrap();
     assert_eq!(before, None);
-    let (_, before) = recording.place(read_at(3, 1, &other), 2_030).unwrap();
+    let (_, before) = recording.place(after_notice(3), 2_030).unwrap();
     assert_eq!(before, Some(2_000));
+}
+
+#[test]
+fn a_read_that_cannot_be_placed_keeps_the_last_position_sent() {
+    // Input from before a display notice's reading: nothing is sent, the
+    // pointer is not taken for hidden, and the next read where the last
+    // one was sends nothing again.
+    let screens = one_screen();
+    let mut recording = recording();
+    assert!(recording.place(shown_at(4, 4, &screens), 500).is_some());
+    assert!(recording.place(Read::Unplaced, 530).is_none());
+    assert!(recording.place(shown_at(4, 4, &screens), 560).is_none());
+    // The next one sent goes after the event that could not be placed.
+    let (_, before) = recording.place(shown_at(5, 4, &screens), 600).unwrap();
+    assert_eq!(before, Some(560));
 }
 
 #[test]
@@ -177,12 +203,12 @@ fn the_first_position_after_the_pointer_was_hidden_goes_at_its_own_event() {
     // So it never covers a move made while the pointer was hidden.
     let screens = one_screen();
     let mut recording = recording();
-    assert!(recording.place(read_at(1, 1, &screens), 500).is_some());
+    assert!(recording.place(shown_at(1, 1, &screens), 500).is_some());
     // A move while hidden, then the pointer shows again much later.
-    assert!(recording.place(None, 530).is_none());
-    let (_, before) = recording.place(read_at(1, 1, &screens), 2_000).unwrap();
+    assert!(recording.place(Read::Hidden, 530).is_none());
+    let (_, before) = recording.place(shown_at(1, 1, &screens), 2_000).unwrap();
     assert_eq!(before, None);
-    let (_, before) = recording.place(read_at(4, 1, &screens), 2_030).unwrap();
+    let (_, before) = recording.place(shown_at(4, 1, &screens), 2_030).unwrap();
     assert_eq!(before, Some(2_000));
 }
 
