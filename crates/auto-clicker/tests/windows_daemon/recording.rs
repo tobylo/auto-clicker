@@ -139,8 +139,13 @@ fn clicked_since(since: usize) -> Vec<(bool, desktop::Point)> {
 #[ignore = "records and plays clicks at places in the desktop: run in the WN01 VM through `vm run`, and on the PC (125 %) through `pc run`"]
 fn a_recording_replays_to_the_same_clicks_at_the_same_places() {
     // The daemon's physical pixels: this process reads where clicks land
-    // in them too.
+    // in them too. Set once per process: refused when set already, so what
+    // counts is that it is so.
     let _ = auto_clicker_backend_windows::become_per_monitor_aware();
+    assert!(
+        auto_clicker_backend_windows::per_monitor_aware(),
+        "the test reads scaled pixels: a click could pass on the wrong one"
+    );
     let (home, daemon) = with_hotkeys("record-places", HOLD_F13);
     let pid = daemon.process();
     let icon = promoted_icon(pid);
