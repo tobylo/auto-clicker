@@ -661,12 +661,13 @@ pub(crate) fn session_changed(hwnd: HWND) {
 
 /// Raw input was lost (Windows would not hand an event over, or a keyboard
 /// overran): the recording forgets its last event and reads what is held
-/// again once the input queued now is handled ([`owed_reread`]). The
-/// hotkeys' matcher keeps what it followed, as it always has: setting it
+/// again once the input queued now is handled ([`owed_reread`]), and a
+/// wait for a hotkey's modifiers is lost, since one may have gone down
+/// unheard. The hotkeys' matcher keeps the keys it followed: setting them
 /// right after a loss needs a state of not knowing that it does not have.
-fn input_lost(active: &mut Active) -> Vec<Said> {
+fn input_lost(active: &mut Active, keyboard: &mut RawKeyboard<'_>) -> Vec<Said> {
     input_unheard(active);
-    Vec::new()
+    hotkeys(active.registered.input_lost(keyboard))
 }
 
 /// What the window answers to a hotkey's or the keyboard's message;
@@ -910,7 +911,7 @@ fn heard(hwnd: HWND, lparam: LPARAM) -> Vec<Sent> {
     let raw = match raw_input::read(lparam) {
         Ok(Some(raw)) => raw,
         Ok(None) => return Vec::new(),
-        Err(Unread) => return with_active(hwnd, |active, _| input_lost(active)),
+        Err(Unread) => return with_active(hwnd, input_lost),
     };
     with_active(hwnd, |active, keyboard| {
         let mut said = match raw.marked() {

@@ -600,6 +600,19 @@ fn a_session_change_during_the_modifier_wait_loses_it() {
 }
 
 #[test]
+fn lost_input_during_the_modifier_wait_loses_it() {
+    let mut keyboard = holding(&[CTRL, SHIFT]);
+    let mut hotkeys = registered();
+    hotkeys.hotkey(CLICKING, &mut keyboard);
+    hotkeys.watch(WAITING, &mut keyboard);
+    // A modifier may have gone down unheard: the wait is not answered.
+    let lost = hotkeys.input_lost(&mut keyboard);
+    assert_eq!(after(lost, &keyboard), (vec![ReleaseLost], false));
+    // With no wait, nothing is said.
+    assert_eq!(hotkeys.input_lost(&mut keyboard), []);
+}
+
+#[test]
 fn a_hotkey_whose_key_is_already_up_waits_for_no_other_half() {
     const F8: u16 = 66;
     let playback = Action::TogglePlayback;

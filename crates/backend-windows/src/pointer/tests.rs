@@ -99,3 +99,25 @@ fn a_shown_pointer_off_the_corner_is_unplaced_not_hidden() {
         Read::Unplaced
     ));
 }
+
+#[test]
+fn a_hidden_pointer_needs_no_screens_and_a_shown_one_does() {
+    let screens = left_of_the_primary();
+    assert!(matches!(classify(Some(0), (0, 0), None, 0), Read::Hidden));
+    assert!(matches!(
+        classify(Some(CURSOR_SHOWING | CURSOR_SUPPRESSED), (0, 0), None, 0),
+        Read::Hidden
+    ));
+    assert!(matches!(
+        classify(Some(SHOWING), (0, 0), None, 0),
+        Read::Unplaced
+    ));
+    assert!(matches!(
+        classify(None, (0, 0), Some(&screens), 0),
+        Read::Unplaced
+    ));
+    assert!(matches!(
+        classify(Some(SHOWING), (0, 0), Some(&screens), 3),
+        Read::Shown(Placed { notice: 3, .. })
+    ));
+}

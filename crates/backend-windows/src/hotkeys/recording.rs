@@ -118,6 +118,10 @@ pub(super) struct Mark {
     /// The tick count of the user's last event, since the pointer was last
     /// read hidden.
     last_event: Option<u32>,
+    /// Whether the pairing was broken (a hidden pointer, lost input, a
+    /// display notice) since a position last showed: until one shows, an
+    /// event with no position does not stand before the next.
+    broken: bool,
     /// The display notices read until the pointer was last read: a
     /// position read after another goes at its own event's time, since the
     /// pointer may have been put elsewhere as the screens changed.
@@ -167,7 +171,10 @@ impl Recording {
     /// position is forgotten, so the next position goes at its own event's
     /// time.
     pub(super) fn unheard(&mut self) {
-        self.mark = Mark::default();
+        self.mark = Mark {
+            broken: true,
+            ..Mark::default()
+        };
     }
 
     /// The position `read` before the user's event at tick count `tick`,
@@ -238,6 +245,7 @@ impl Mark {
         };
         if self.notice.is_some_and(|notice| notice != read.notice) {
             self.last_event = None;
+            self.broken = true;
         }
         self.notice = Some(read.notice);
     }
@@ -246,7 +254,7 @@ impl Mark {
     /// goes at its time, unless the pairing was broken (a hidden pointer,
     /// lost input, a display notice), which only a shown position mends.
     fn passed(&mut self, tick: u32) {
-        if self.last_event.is_some() {
+        if !self.broken {
             self.last_event = Some(tick);
         }
     }
@@ -270,8 +278,10 @@ impl Mark {
         let Some(Placed { point, on, notice }) = read else {
             self.placed = None;
             self.last_event = None;
+            self.broken = true;
             return None;
         };
+        self.broken = false;
         let same =
             |(last, screens): &(Point, Arc<Layout>)| *last == point && Arc::ptr_eq(screens, &on);
         if self.placed.as_ref().is_some_and(same) {

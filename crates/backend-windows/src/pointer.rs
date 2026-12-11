@@ -66,20 +66,27 @@ impl Read {
 /// where the thread is per-monitor DPI aware: otherwise places would be in
 /// scaled pixels.
 pub(crate) fn read(at: (i32, i32), posted: u32) -> Read {
-    let Some(flags) = cursor_flags() else {
+    let screens = per_monitor_aware()
+        .then(|| screens::placing(posted))
+        .flatten();
+    classify(cursor_flags(), at, screens.as_ref(), screens::notices())
+}
+
+/// A read of the pointer's `flags` (`None` when Windows cannot say) at
+/// `at`, on `screens` (`None` when they cannot be used), after `notice`
+/// display notices. A hidden pointer needs no screens: only a shown one
+/// is placed.
+fn classify(flags: Option<u32>, at: (i32, i32), screens: Option<&Screens>, notice: u64) -> Read {
+    let Some(flags) = flags else {
         return Read::Unplaced;
     };
-    // Hidden needs no screens: only a shown pointer is placed.
     if !shown(flags) {
         return Read::Hidden;
     }
-    if !per_monitor_aware() {
-        return Read::Unplaced;
-    }
-    let Some(screens) = screens::placing(posted) else {
+    let Some(screens) = screens else {
         return Read::Unplaced;
     };
-    place(flags, at, &screens, screens::notices())
+    place(flags, at, screens, notice)
 }
 
 /// Where the pointer was when the message this thread took last was

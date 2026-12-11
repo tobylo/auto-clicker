@@ -184,6 +184,22 @@ fn the_first_position_after_a_display_notice_goes_at_its_own_event() {
 }
 
 #[test]
+fn a_fresh_recordings_first_event_with_no_position_stands_before_the_next() {
+    // A moving click whose read failed: the next position goes after it,
+    // so playback can put the pointer there before the press.
+    let screens = one_screen();
+    let mut recording = recording();
+    assert!(recording.place(Read::Unplaced, 500).is_none());
+    let (_, before) = recording.place(shown_at(4, 4, &screens), 600).unwrap();
+    assert_eq!(before, Some(500));
+    // After lost input, not so: the first shown goes at its own event.
+    recording.unheard();
+    assert!(recording.place(Read::Unplaced, 700).is_none());
+    let (_, before) = recording.place(shown_at(5, 4, &screens), 800).unwrap();
+    assert_eq!(before, None);
+}
+
+#[test]
 fn a_read_that_cannot_be_placed_keeps_the_last_position_sent() {
     // Input from before a display notice's reading: nothing is sent, the
     // pointer is not taken for hidden, and the next read where the last

@@ -234,6 +234,20 @@ impl Registered {
         events
     }
 
+    /// Raw input was lost: a modifier may have gone down unheard, so a
+    /// wait for the modifiers is lost rather than answered from what was
+    /// heard. What is followed otherwise stays, as nothing tells what was
+    /// lost.
+    pub fn input_lost(&mut self, keyboard: &mut impl Keyboard) -> Vec<HotkeyEvent> {
+        let mut events = Vec::new();
+        if self.owed {
+            self.owed = false;
+            events.push(HotkeyEvent::ReleaseLost);
+        }
+        self.settle(keyboard, &mut events);
+        events
+    }
+
     /// Stops reading whatever it read for: the reader is gone, and with
     /// it any press still waiting for its other half.
     pub fn end(&mut self, keyboard: &mut impl Keyboard) {
