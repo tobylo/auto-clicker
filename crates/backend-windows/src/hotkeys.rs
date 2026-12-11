@@ -405,8 +405,6 @@ thread_local! {
     static DESKTOP_HOOK: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     /// A held read is owed to the recording ([`owed_reread`]).
     static REREAD: Cell<bool> = const { Cell::new(false) };
-    /// Raw input was lost while a hotkey's queue was drained ([`hotkey`]).
-    static LOST: Cell<bool> = const { Cell::new(false) };
     /// The tick count of the input the thread handles now: what it hears
     /// is stamped with it ([`with_active`]).
     static TICK: Cell<u32> = const { Cell::new(0) };
@@ -663,14 +661,13 @@ pub(crate) fn session_changed(hwnd: HWND) {
 
 /// Raw input was lost (Windows would not hand an event over, or a keyboard
 /// overran): the recording forgets its last event and reads what is held
-/// again once the input queued now is handled ([`owed_reread`]), and a
-/// wait for a hotkey's modifiers is lost, since one may have gone down
-/// unheard. The hotkeys' matcher keeps the keys it followed: setting them
-/// right after a loss needs a state of not knowing that it does not have.
-fn input_lost(active: &mut Active, keyboard: &mut RawKeyboard<'_>) -> Vec<Said> {
-    LOST.set(true);
+/// again once the input queued now is handled ([`owed_reread`]). The
+/// hotkeys' matcher keeps what it followed, as it always has: setting it
+/// right after a loss, its waits included, needs it to carry the loss into
+/// each activation, which it does not.
+fn input_lost(active: &mut Active) -> Vec<Said> {
     input_unheard(active);
-    hotkeys(active.registered.input_lost(keyboard))
+    Vec::new()
 }
 
 /// What the window answers to a hotkey's or the keyboard's message;
@@ -724,7 +721,6 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     // the WM_HOTKEY, read before the drain takes others.
     let fired_at = unsafe { GetMessageTime() }.cast_unsigned();
     let fired_place = pointer::message_place();
-    LOST.set(false);
     let (mut sent, mut times): (Vec<Sent>, Vec<u32>) = drain_timed(hwnd)
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
@@ -747,12 +743,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
                 with_active(hwnd, |active, _| press_alone(active, action))
             }
             None => with_active(hwnd, |active, keyboard| {
-                let mut events = active.registered.hotkey(action, keyboard);
-                // Input lost in the drain may be from after this press: a
-                // modifier may have gone down unheard, so its wait is lost.
-                if LOST.replace(false) {
-                    events.extend(active.registered.input_lost(keyboard));
-                }
+                let events = active.registered.hotkey(action, keyboard);
                 active.fired(events, None)
             }),
         },
@@ -920,7 +911,7 @@ fn heard(hwnd: HWND, lparam: LPARAM) -> Vec<Sent> {
     let raw = match raw_input::read(lparam) {
         Ok(Some(raw)) => raw,
         Ok(None) => return Vec::new(),
-        Err(Unread) => return with_active(hwnd, input_lost),
+        Err(Unread) => return with_active(hwnd, |active, _| input_lost(active)),
     };
     with_active(hwnd, |active, keyboard| {
         let mut said = match raw.marked() {
