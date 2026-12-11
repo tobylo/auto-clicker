@@ -196,6 +196,12 @@ fn a_read_that_cannot_be_placed_keeps_the_last_position_sent() {
     // The next one sent goes after the event that could not be placed.
     let (_, before) = recording.place(shown_at(5, 4, &screens), 600).unwrap();
     assert_eq!(before, Some(560));
+    // After a hidden pointer, one that cannot be placed mends nothing: the
+    // first shown goes at its own event.
+    assert!(recording.place(Read::Hidden, 700).is_none());
+    assert!(recording.place(Read::Unplaced, 730).is_none());
+    let (_, before) = recording.place(shown_at(6, 4, &screens), 2_000).unwrap();
+    assert_eq!(before, None);
 }
 
 #[test]

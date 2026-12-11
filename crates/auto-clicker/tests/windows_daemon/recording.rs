@@ -267,6 +267,9 @@ fn hiding_in_front() -> desktop::Front {
     front
 }
 
+/// `ERROR_SHARING_VIOLATION`.
+const SHARING_VIOLATION: i32 = 32;
+
 /// The names of the recordings saved so far.
 fn names(home: &Home) -> Vec<std::ffi::OsString> {
     let recordings = home.0.join(r"local\auto-clicker\recordings");
@@ -286,6 +289,10 @@ fn newer(home: &Home, before: &[std::ffi::OsString]) -> Option<String> {
         .into_iter()
         .find(|name| saved(name) && !before.contains(name))?;
     let path = recordings.join(name);
-    let read = std::fs::read_to_string(&path);
-    Some(read.unwrap_or_else(|err| panic!("{}: {err}", path.display())))
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        // Another program holding it open for a moment: read it again.
+        Err(err) if err.raw_os_error() == Some(SHARING_VIOLATION) => None,
+        Err(err) => panic!("{}: {err}", path.display()),
+    }
 }

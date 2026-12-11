@@ -180,7 +180,7 @@ impl Recording {
             Read::Shown(placed) => Some(placed),
             Read::Hidden => None,
             Read::Unplaced => {
-                self.mark.followed_by(tick);
+                self.mark.passed(tick);
                 return None;
             }
         };
@@ -240,6 +240,15 @@ impl Mark {
             self.last_event = None;
         }
         self.notice = Some(read.notice);
+    }
+
+    /// The user's event at `tick` was heard with no position: the next one
+    /// goes at its time, unless the pairing was broken (a hidden pointer,
+    /// lost input, a display notice), which only a shown position mends.
+    fn passed(&mut self, tick: u32) {
+        if self.last_event.is_some() {
+            self.last_event = Some(tick);
+        }
     }
 
     /// The user's event at `tick` was heard: the next one's position goes

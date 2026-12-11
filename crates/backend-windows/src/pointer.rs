@@ -66,10 +66,17 @@ impl Read {
 /// where the thread is per-monitor DPI aware: otherwise places would be in
 /// scaled pixels.
 pub(crate) fn read(at: (i32, i32), posted: u32) -> Read {
+    let Some(flags) = cursor_flags() else {
+        return Read::Unplaced;
+    };
+    // Hidden needs no screens: only a shown pointer is placed.
+    if !shown(flags) {
+        return Read::Hidden;
+    }
     if !per_monitor_aware() {
         return Read::Unplaced;
     }
-    let (Some(screens), Some(flags)) = (screens::placing(posted), cursor_flags()) else {
+    let Some(screens) = screens::placing(posted) else {
         return Read::Unplaced;
     };
     place(flags, at, &screens, screens::notices())

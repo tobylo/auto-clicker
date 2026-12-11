@@ -405,9 +405,6 @@ thread_local! {
     static DESKTOP_HOOK: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     /// A held read is owed to the recording ([`owed_reread`]).
     static REREAD: Cell<bool> = const { Cell::new(false) };
-    /// The hotkeys are to read the keys again, raw input having been lost
-    /// ([`input_lost`]).
-    static RESEED: Cell<bool> = const { Cell::new(false) };
     /// The tick count of the input the thread handles now: what it hears
     /// is stamped with it ([`with_active`]).
     static TICK: Cell<u32> = const { Cell::new(0) };
@@ -664,14 +661,11 @@ pub(crate) fn session_changed(hwnd: HWND) {
 
 /// Raw input was lost (Windows would not hand an event over, or a keyboard
 /// overran): the recording forgets its last event and reads what is held
-/// again, and the hotkeys forget the keys they followed and read them
-/// again, both once the input queued now is handled ([`owed_reread`]): a
-/// key pressed after the loss and still queued is then heard as pressed,
-/// not read as held already, and a hotkey message still queued keeps its
-/// pairing with the raw press that came first.
+/// again once the input queued now is handled ([`owed_reread`]). The
+/// hotkeys' matcher keeps what it followed, as it always has: setting it
+/// right after a loss needs a state of not knowing that it does not have.
 fn input_lost(active: &mut Active) -> Vec<Said> {
     input_unheard(active);
-    RESEED.set(true);
     Vec::new()
 }
 
@@ -976,29 +970,13 @@ fn reread(active: &Active) {
     }
 }
 
-/// What is owed once no raw input or hotkey is queued, so what the state
-/// shows follows what was heard before it: the hotkeys' read of the keys
-/// after lost input, and the recording's held read. Until then each raw
-/// input message handled (`WM_INPUT`, `WM_INPUT_DEVICE_CHANGE`) asks
-/// again. Nothing is taken from the queue here, so hotkeys and input keep
-/// the order the loop gives them.
+/// The held read owed, if one is, once no raw input or hotkey is queued,
+/// so what the state shows follows what was heard before it; until then
+/// each raw input message handled (`WM_INPUT`, `WM_INPUT_DEVICE_CHANGE`)
+/// asks again. Nothing is taken from the queue here, so hotkeys and input
+/// keep the order the loop gives them.
 fn owed_reread(hwnd: HWND) -> Vec<Sent> {
-    if input_queued() {
-        return Vec::new();
-    }
-    let mut sent = Vec::new();
-    if RESEED.replace(false) {
-        sent = with_active(hwnd, |active, keyboard| {
-            hotkeys(active.registered.session_changed(keyboard))
-        });
-    }
-    sent.extend(owed_held_read(hwnd));
-    sent
-}
-
-/// The recording's held read, if one is owed ([`owed_reread`]).
-fn owed_held_read(hwnd: HWND) -> Vec<Sent> {
-    if !REREAD.get() {
+    if !REREAD.get() || input_queued() {
         return Vec::new();
     }
     TICK.set(tick_now());
