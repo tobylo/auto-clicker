@@ -1146,13 +1146,19 @@ fn every_key_the_program_can_send_is_heard_as_itself_in_raw_input() {
     }
     let all = arrived(&reading.got, Duration::from_millis(1000));
     let heard = keys_heard(&all);
+    // What the test sent may be shown; what else was heard (someone
+    // typing meanwhile) is only counted.
     let missed: Vec<&(u16, bool)> = sent.iter().filter(|key| !heard.contains(key)).collect();
-    let extra: Vec<&(u16, bool)> = heard.iter().filter(|key| !sent.contains(key)).collect();
+    let extra = heard.iter().filter(|key| !sent.contains(key)).count();
     println!(
-        "{} keys swept; missed {missed:?}; extra {extra:?}",
+        "{} keys swept; missed {missed:?}; {extra} extra",
         keys.len()
     );
-    assert_eq!(heard, sent, "missed {missed:?}; extra {extra:?}");
+    assert!(
+        heard == sent,
+        "missed {missed:?}; {extra} extra; {}",
+        differs(&heard, &sent)
+    );
     reading.end();
 }
 
@@ -1195,6 +1201,25 @@ const fn scan(scan: u8, extended: bool) -> Code {
     Code::Scan { scan, extended }
 }
 
+/// Where `heard` first differs from `wanted`, without the keys heard.
+fn differs(heard: &[(u16, bool)], wanted: &[(u16, bool)]) -> String {
+    let first = heard.iter().zip(wanted).position(|(got, want)| got != want);
+    format!(
+        "{} keys heard, {} wanted, first different at {first:?}",
+        heard.len(),
+        wanted.len()
+    )
+}
+
+/// Sends `modifier` and `key` as [`chord`] does, letting go of both should
+/// the send fail before their releases.
+fn send_chord(modifier: Code, key: Code) {
+    let mut held = (KeyUp::new(modifier), KeyUp::new(key));
+    send(&chord(modifier, key));
+    held.1.disarm();
+    held.0.disarm();
+}
+
 /// `key` down and up, between `modifier` down and up, from another program.
 fn chord(modifier: Code, key: Code) -> [INPUT; 4] {
     [
@@ -1218,11 +1243,11 @@ fn alt_printscreen_and_ctrl_pause_are_heard_as_sysrq_and_pause_and_play_back_so(
     let chords = [(alt, sysrq), (ctrl, pause)];
     // As a keyboard sends them (measured in the WN01 VM): Alt+PrintScreen
     // as a plain 0x54, Ctrl+Pause as Break, E0 46.
-    send(&chord(alt, scan(0x54, false)));
-    send(&chord(ctrl, scan(0x46, true)));
+    send_chord(alt, scan(0x54, false));
+    send_chord(ctrl, scan(0x46, true));
     // As the program sends the keys a recording of them holds.
     for (modifier, key) in chords {
-        send(&chord(modifier, code(key).unwrap()));
+        send_chord(modifier, code(key).unwrap());
     }
     let heard = keys_heard(&arrived(&reading.got, Duration::from_secs(1)));
     let (alt, ctrl) = (key_code("leftalt"), key_code("leftctrl"));
@@ -1237,15 +1262,6 @@ fn alt_printscreen_and_ctrl_pause_are_heard_as_sysrq_and_pause_and_play_back_so(
     let wanted: Vec<(u16, bool)> = [once(alt, sysrq), once(ctrl, pause)].repeat(2).concat();
     // Said without the keys heard: someone typing meanwhile stays out of
     // the test's output.
-    let first_wrong = heard
-        .iter()
-        .zip(&wanted)
-        .position(|(got, want)| got != want);
-    assert!(
-        heard.len() == wanted.len() && first_wrong.is_none(),
-        "{} keys heard, {} wanted, first different at {first_wrong:?}",
-        heard.len(),
-        wanted.len()
-    );
+    assert!(heard == wanted, "{}", differs(&heard, &wanted));
     reading.end();
 }

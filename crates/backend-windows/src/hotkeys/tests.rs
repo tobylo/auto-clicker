@@ -231,9 +231,19 @@ fn a_hotkey_is_set_off_by_every_key_windows_gives_its_virtual_key() {
 pub(super) struct LetGo<'a>(pub(super) &'a [u16]);
 
 impl Drop for LetGo<'_> {
+    /// Sends the releases until Windows takes them, for up to ten seconds
+    /// (a desktop switch refuses them meanwhile).
     fn drop(&mut self) {
         let up: Vec<(u16, bool)> = self.0.iter().map(|&scan| (scan, false)).collect();
-        let _ = crate::desktop::keys(&up);
+        until_taken(|| crate::desktop::keys(&up));
+    }
+}
+
+/// Tries `send` until it succeeds, for up to ten seconds.
+fn until_taken(send: impl Fn() -> std::io::Result<()>) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while send().is_err() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -242,7 +252,7 @@ struct LetGoBreak;
 
 impl Drop for LetGoBreak {
     fn drop(&mut self) {
-        let _ = crate::desktop::key(0x46, true, false);
+        until_taken(|| crate::desktop::key(0x46, true, false));
     }
 }
 
@@ -323,10 +333,10 @@ fn hotkeys_on_alt_printscreen_and_ctrl_pause_fire_from_a_keyboards_codes() {
         next(&received),
         HotkeyEvent::Status(HotkeyStatus::Available)
     );
-    // Every key the test presses, Break's E0 46 included, goes up however
-    // the test ends.
-    let _up = LetGo(&[0x1d, 0x38, 0x2a, 0x54]);
-    let _break = LetGoBreak;
+    // Every key the test presses, Break's E0 46 included, goes up should
+    // the test fail before its own releases.
+    let up = LetGo(&[0x1d, 0x38, 0x2a, 0x54]);
+    let let_go_of_break = LetGoBreak;
     // Break (E0 46) under Ctrl, Alt and Shift, as a keyboard sends it.
     keys(&[(0x1d, true), (0x38, true), (0x2a, true)]).unwrap();
     crate::desktop::key(0x46, true, true).unwrap();
@@ -334,6 +344,9 @@ fn hotkeys_on_alt_printscreen_and_ctrl_pause_fire_from_a_keyboards_codes() {
     keys(&[(0x2a, false), (0x38, false), (0x1d, false)]).unwrap();
     // PrintScreen as 0x54 under Alt.
     keys(&[(0x38, true), (0x54, true), (0x54, false), (0x38, false)]).unwrap();
+    // Every release went: nothing more is sent at the end.
+    std::mem::forget(up);
+    std::mem::forget(let_go_of_break);
     let fired: Vec<_> = arrived(&received, Duration::from_millis(500))
         .into_iter()
         .filter(|event| matches!(event, HotkeyEvent::Fired(_)))

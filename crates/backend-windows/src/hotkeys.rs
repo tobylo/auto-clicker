@@ -720,7 +720,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     // SAFETY: plain call; the time of the message this thread took last,
     // the WM_HOTKEY, read before the drain takes others.
     let fired_at = unsafe { GetMessageTime() }.cast_unsigned();
-    let fired_place = place_while_recording(pointer::message_place);
+    let fired_place = pointer::message_place();
     let (mut sent, mut times): (Vec<Sent>, Vec<u32>) = drain_timed(hwnd)
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
@@ -734,7 +734,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
         found.map(|&(_, action)| action)
     });
     TICK.set(fired_at);
-    PLACE.set(fired_place);
+    PLACE.set(place_while_recording(fired_place));
     let mut latest = sent.len();
     let mut fired = match action {
         Some(action) => match same_press(&mut sent, &mut times, fired_at, action) {
@@ -770,6 +770,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     // recording never heard it go down otherwise.
     sent.extend(owed_reread(hwnd));
     deliver(sent);
+    PLACE.set(NOWHERE);
 }
 
 /// The pointer's position once more before the press that stops the
@@ -895,30 +896,35 @@ fn place(sent: &mut Vec<Sent>, times: &[u32], firing: Firing, binding: Binding) 
 fn input(hwnd: HWND, lparam: LPARAM) {
     // SAFETY: plain call; the time of this WM_INPUT.
     TICK.set(unsafe { GetMessageTime() }.cast_unsigned());
-    PLACE.set(place_while_recording(pointer::message_place));
-    let mut sent = heard(hwnd, lparam);
+    let mut sent = heard(hwnd, lparam, pointer::message_place());
     sent.extend(owed_reread(hwnd));
     deliver(sent);
+    PLACE.set(NOWHERE);
 }
 
-/// Where the pointer was for the message being handled, as `read` says,
-/// while a recording runs; nowhere otherwise: no place is kept outside a
-/// recording.
-fn place_while_recording(read: impl FnOnce() -> (i32, i32)) -> (i32, i32) {
+/// Where the pointer was for the message being handled, `at`, while a
+/// recording runs; nowhere otherwise. It is kept only while the message is
+/// handled ([`NOWHERE`] after).
+fn place_while_recording(at: (i32, i32)) -> (i32, i32) {
     let recording = ACTIVE.with_borrow(|active| {
         active
             .as_ref()
             .is_some_and(|active| active.recording.is_some())
     });
-    if recording { read() } else { (0, 0) }
+    if recording { at } else { NOWHERE }
 }
+
+/// The place kept while no message of a recording is handled.
+const NOWHERE: (i32, i32) = (0, 0);
 
 /// What a `WM_INPUT` says. A recording the reader no longer names stops
 /// reading first, so no event reaches one that ended, and a registration
 /// Windows refused to remove is tried again. An event that cannot be read
 /// may have changed what is held: a recording reads it again.
-fn heard(hwnd: HWND, lparam: LPARAM) -> Vec<Sent> {
+fn heard(hwnd: HWND, lparam: LPARAM, at: (i32, i32)) -> Vec<Sent> {
     Remote::on_thread(|remote| stop_behind(hwnd, remote));
+    // Once a recording the reader no longer names has stopped reading.
+    PLACE.set(place_while_recording(at));
     raw_input::settle();
     let raw = match raw_input::read(lparam) {
         Ok(Some(raw)) => raw,
@@ -1077,8 +1083,8 @@ fn drain_timed(hwnd: HWND) -> Vec<(u32, Vec<Sent>)> {
             return sent;
         }
         TICK.set(message.time);
-        PLACE.set(place_while_recording(|| (message.pt.x, message.pt.y)));
-        sent.push((message.time, heard(hwnd, message.lParam)));
+        let at = (message.pt.x, message.pt.y);
+        sent.push((message.time, heard(hwnd, message.lParam, at)));
         // SAFETY: the message as Windows queued it; its default handling
         // frees the raw input's data.
         unsafe { DefWindowProcW(hwnd, WM_INPUT, message.wParam, message.lParam) };
