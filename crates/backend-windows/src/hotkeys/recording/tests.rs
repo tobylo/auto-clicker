@@ -1147,16 +1147,25 @@ fn every_key_the_program_can_send_is_heard_as_itself_in_raw_input() {
     let all = arrived(&reading.got, Duration::from_millis(1000));
     let heard = keys_heard(&all);
     // What the test sent may be shown; what else was heard (someone
-    // typing meanwhile) is only counted.
-    let missed: Vec<&(u16, bool)> = sent.iter().filter(|key| !heard.contains(key)).collect();
-    let extra = heard.len().saturating_sub(sent.len() - missed.len());
+    // typing meanwhile) is only counted. Each event heard matches one
+    // event sent, once.
+    let mut unmatched = sent.clone();
+    let mut extra = 0usize;
+    for event in &heard {
+        match unmatched.iter().position(|sent| sent == event) {
+            Some(at) => {
+                unmatched.remove(at);
+            }
+            None => extra += 1,
+        }
+    }
     println!(
-        "{} keys swept; missed {missed:?}; {extra} extra",
+        "{} keys swept; missed {unmatched:?}; {extra} extra",
         keys.len()
     );
     assert!(
         heard == sent,
-        "missed {missed:?}; {extra} extra; {}",
+        "missed {unmatched:?}; {extra} extra; {}",
         differs(&heard, &sent)
     );
     reading.end();
