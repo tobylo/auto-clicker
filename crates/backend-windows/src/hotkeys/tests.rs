@@ -99,7 +99,7 @@ fn the_keyboard_is_read_only_while_asked_and_the_hotkeys_go_with_their_reader() 
     let reading = thread.remote().read_hotkeys(rare(), own(), sink).unwrap();
     assert_eq!(
         next(&received),
-        HotkeyEvent::Triggers(Triggers::bound(&rare(), |b| setting_off(b.key())))
+        HotkeyEvent::Triggers(Triggers::bound(&rare(), setting_off))
     );
     assert_eq!(
         next(&received),
@@ -143,7 +143,7 @@ fn a_replaced_readers_end_leaves_its_replacements_hotkeys() {
     drop(first);
     assert_eq!(
         next(&second),
-        HotkeyEvent::Triggers(Triggers::bound(&rare(), |b| setting_off(b.key())))
+        HotkeyEvent::Triggers(Triggers::bound(&rare(), setting_off))
     );
     assert_eq!(next(&second), HotkeyEvent::Status(HotkeyStatus::Available));
     // Raw input read for the replacement shows the thread got past the
@@ -216,12 +216,14 @@ fn the_windows_end_stops_the_reading_and_frees_the_hotkeys() {
 #[test]
 fn a_hotkey_is_set_off_by_every_key_windows_gives_its_virtual_key() {
     let key = |name| Key::from_name(name).unwrap();
-    let enter = setting_off(key("enter"));
+    let enter = setting_off(binding("Ctrl+Shift+Enter"));
     assert!(
         enter.contains(&key("enter")) && enter.contains(&key("kpenter")),
         "{enter:?}"
     );
-    assert_eq!(setting_off(key("f6")), [key("f6")]);
+    assert_eq!(setting_off(binding("Ctrl+Shift+F6")), [key("f6")]);
+    // Ctrl+Pause registers Break's virtual key, which no other key gives.
+    assert_eq!(setting_off(binding("Ctrl+Shift+Pause")), [key("pause")]);
 }
 
 /// Lets go of these keys (by scan code) when dropped, so a test that fails

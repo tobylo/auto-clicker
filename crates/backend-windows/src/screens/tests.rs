@@ -281,3 +281,30 @@ fn input_posted_before_the_corner_moved_or_in_its_tick_has_no_screens() {
     let fresh = u32::try_from(now - 10).unwrap();
     assert!(!posted_before(fresh, now, Some(moved)));
 }
+
+#[test]
+fn only_a_reading_of_other_screens_replaces_the_one_kept() {
+    let monitor = |[left, top, right, bottom]: [i32; 4]| Monitor {
+        left,
+        top,
+        right,
+        bottom,
+        dpi: 96,
+    };
+    let at = |monitors: &[[i32; 4]]| {
+        let monitors: Vec<Monitor> = monitors.iter().copied().map(monitor).collect();
+        screens_of(&monitors).unwrap()
+    };
+    let kept = at(&[[0, 0, 1920, 1080]]);
+    assert!(same_screens(Some(&at(&[[0, 0, 1920, 1080]])), Some(&kept)));
+    // Another size from the same corner.
+    assert!(!same_screens(Some(&at(&[[0, 0, 1280, 720]])), Some(&kept)));
+    // The same size from another corner: the layout alone is the same.
+    let moved = at(&[[-1920, 0, 0, 1080]]);
+    assert_eq!(moved.layout, kept.layout);
+    assert!(!same_screens(Some(&moved), Some(&kept)));
+    // Whole or not.
+    assert!(!same_screens(None, Some(&kept)));
+    assert!(!same_screens(Some(&kept), None));
+    assert!(same_screens(None, None));
+}

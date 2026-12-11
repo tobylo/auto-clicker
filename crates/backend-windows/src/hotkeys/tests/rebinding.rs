@@ -69,7 +69,7 @@ fn a_proposal_is_held_beside_the_old_set_and_only_a_commit_lets_go_of_it() {
     reading.commit(proposal(1, swapped()).unwrap()).unwrap();
     assert_eq!(
         next(&received),
-        HotkeyEvent::Triggers(Triggers::bound(&swapped(), |b| setting_off(b.key())))
+        HotkeyEvent::Triggers(Triggers::bound(&swapped(), setting_off))
     );
     assert_eq!(
         next(&received),

@@ -22,7 +22,7 @@
 //! missing here has no key on Windows.
 
 use auto_clicker_core::input::Key;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_PAUSE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CANCEL, VK_PAUSE, VK_SNAPSHOT};
 
 /// What Windows is sent for a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -221,7 +221,24 @@ const PAUSE: u16 = 119;
 /// Alt+PrintScreen comes as a plain 0x54 (SysRq is sent as `E0 37`), and
 /// Ctrl+Pause as Break, `E0 46` with `VK_CANCEL` (Pause is sent by
 /// `VK_PAUSE`). Neither scan code is another key's.
-const RECEIVED_AS: &[(Code, u16)] = &[(plain(0x54), 99), (extended(0x46), PAUSE)];
+/// Each comes with the virtual key Windows reports with it: a code with
+/// another virtual key (Scroll Lock sent with the extended flag) is not
+/// taken for the key; one with none (a window message's) is.
+const RECEIVED_AS: &[(Code, u16, u16)] = &[
+    (plain(0x54), VK_SNAPSHOT, 99),
+    (extended(0x46), VK_CANCEL, PAUSE),
+];
+
+/// The key Windows reports as `received` with `virtual_key` otherwise than
+/// it is sent ([`RECEIVED_AS`]), if it is one: with the virtual key Windows
+/// reports it with, or with none.
+fn received_as(received: Code, virtual_key: u16) -> Option<u16> {
+    let known = |with: u16| virtual_key == with || virtual_key == 0;
+    RECEIVED_AS
+        .iter()
+        .find(|&&(as_, with, _)| as_ == received && known(with))
+        .map(|&(_, _, code)| code)
+}
 
 /// What to send Windows for `key`, or `None` for a key Windows has none for.
 pub(crate) fn code(key: Key) -> Option<Code> {
@@ -248,7 +265,7 @@ pub fn key(scan: u8, extended: bool, virtual_key: u16) -> Option<Key> {
         PAUSE
     } else if scan == 0x45 {
         NUMLOCK
-    } else if let Some(&(_, code)) = RECEIVED_AS.iter().find(|&&(as_, _)| as_ == received) {
+    } else if let Some(code) = received_as(received, virtual_key) {
         code
     } else {
         TABLE

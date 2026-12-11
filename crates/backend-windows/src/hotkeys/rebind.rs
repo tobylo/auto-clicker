@@ -19,7 +19,9 @@ use auto_clicker_core::hotkeys::{
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
 
-use super::{Active, RawKeyboard, Said, combination, register_one, set_off_here, setting_off};
+use super::{
+    Active, Combinations, RawKeyboard, Said, combination, register_one, set_off_here, setting_off,
+};
 
 /// The hotkey ids a program may use run from 0 to 0xBFFF; 0 is left out.
 const HOTKEY_IDS: i32 = 0xC000;
@@ -50,6 +52,8 @@ pub(super) struct Reserved {
     /// The hotkey id Windows reports and the action, for each binding it
     /// holds: the active set's own id where that holds the combination.
     ids: Vec<(i32, Action)>,
+    /// The combination each of those ids holds.
+    combinations: Combinations,
     /// Those registered for it alone, let go of with it.
     fresh: Vec<i32>,
     /// What Windows refused, each with its action and whether the action
@@ -64,9 +68,9 @@ impl Reserved {
     /// would refuse as taken, though by this program.
     fn sharing(&self, binding: Binding) -> Option<NotRegistered> {
         let here = combination(binding)?;
-        self.ids
+        self.combinations
             .iter()
-            .any(|&(_, action)| combination(self.bindings.binding(action)) == Some(here))
+            .any(|&(_, held)| held == here)
             .then(|| {
                 NotRegistered::Failed("another hotkey here is on the same key".to_owned().into())
             })
@@ -155,6 +159,7 @@ fn reserve(hwnd: HWND, active: &Active, operation: u64, bindings: Bindings) -> R
         operation,
         bindings,
         ids: Vec::new(),
+        combinations: Vec::new(),
         fresh: Vec::new(),
         refused: Vec::new(),
     };
@@ -179,8 +184,9 @@ fn reserve(hwnd: HWND, active: &Active, operation: u64, bindings: Bindings) -> R
             reserved.refused.push((action, refused, old));
             continue;
         }
-        if let Some(id) = active.holding(binding) {
+        if let Some((id, held)) = active.holding(binding) {
             reserved.ids.push((id, action));
+            reserved.combinations.push((id, held));
             continue;
         }
         let live: Vec<i32> = active
@@ -191,8 +197,9 @@ fn reserve(hwnd: HWND, active: &Active, operation: u64, bindings: Bindings) -> R
             .collect();
         let id = next_id(&live);
         match register_one(hwnd, id, binding) {
-            Ok(()) => {
+            Ok(held) => {
                 reserved.ids.push((id, action));
+                reserved.combinations.push((id, held));
                 reserved.fresh.push(id);
             }
             Err(why) => {
@@ -235,11 +242,12 @@ fn commit(
     // Only the matcher changes: the recording, and the keyboard read for
     // it, stay. Nothing is watched until the slot says so again.
     active.registered.end(keyboard);
-    active.registered = Registered::new(taken, |binding| set_off_here(binding.key()));
+    active.registered = Registered::new(taken, set_off_here);
     active.watching = Watching::default();
     active.ids = reserved.ids;
+    active.combinations = reserved.combinations;
     active.bindings = bindings;
-    let triggers = Triggers::bound(&bindings, |binding| setting_off(binding.key()));
+    let triggers = Triggers::bound(&bindings, setting_off);
     let refused: Vec<Unregistered> = reserved
         .refused
         .into_iter()
@@ -257,15 +265,16 @@ fn commit(
 }
 
 impl Active {
-    /// The id of the active set's registration of `binding`'s combination,
-    /// if it holds one: under a binding of its own, or one Windows takes
-    /// for the same. Both are read on this thread's layout now.
-    fn holding(&self, binding: Binding) -> Option<i32> {
+    /// The id of the active set's registration of `binding`'s combination
+    /// on this thread's layout now, and that combination, if it holds one:
+    /// matched against what each id was registered with, so a layout
+    /// changed since never reuses an id Windows holds for another key.
+    fn holding(&self, binding: Binding) -> Option<(i32, (u32, u32))> {
         let here = combination(binding)?;
-        self.ids
+        self.combinations
             .iter()
-            .find(|&&(_, action)| combination(self.bindings.binding(action)) == Some(here))
-            .map(|&(id, _)| id)
+            .find(|&&(_, held)| held == here)
+            .copied()
     }
 
     /// Whether `action` keeps `binding`, which Windows did not register

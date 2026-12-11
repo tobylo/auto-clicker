@@ -355,6 +355,8 @@ pub(crate) fn read(lparam: LPARAM) -> Result<Option<Raw>, Unread> {
     }
     Ok(match input.header.dwType {
         // SAFETY: a keyboard event, so the union holds its keyboard part.
+        RIM_TYPEKEYBOARD if overrun(unsafe { input.data.keyboard }) => return Err(Unread),
+        // SAFETY: a keyboard event, so the union holds its keyboard part.
         RIM_TYPEKEYBOARD => key(unsafe { input.data.keyboard }).map(Raw::Key),
         // SAFETY: a mouse event, so the union holds its mouse part.
         RIM_TYPEMOUSE => Some(Raw::Mouse(mouse(unsafe { input.data.mouse }))),
@@ -392,6 +394,16 @@ fn mouse(mouse: windows_sys::Win32::UI::Input::RAWMOUSE) -> RawMouse {
         // The low 32 bits are all a raw event keeps of what was sent.
         marked: mouse.ulExtraInformation == MARKER,
     }
+}
+
+/// The scan code a keyboard reports when it lost key events
+/// (`KEYBOARD_OVERRUN_MAKE_CODE`).
+const OVERRUN: u16 = 0xff;
+
+/// Whether `keyboard` says the keyboard lost key events: what was held may
+/// have changed unheard, as for an event Windows would not hand over.
+fn overrun(keyboard: windows_sys::Win32::UI::Input::RAWKEYBOARD) -> bool {
+    keyboard.MakeCode == OVERRUN
 }
 
 /// The virtual keys of the keys between the main keys and the keypad,

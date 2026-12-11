@@ -118,6 +118,10 @@ pub(super) struct Mark {
     /// The tick count of the user's last event, since the pointer was last
     /// read hidden.
     last_event: Option<u32>,
+    /// The screens the pointer was last read on: a position read on other
+    /// screens goes at its own event's time, since the pointer may have
+    /// been put elsewhere as they changed.
+    screens: Option<Arc<Layout>>,
 }
 
 impl Recording {
@@ -174,6 +178,7 @@ impl Recording {
         read: Option<Placed>,
         tick: u32,
     ) -> Option<(Heard, Option<u32>)> {
+        self.mark.read_on(read.as_ref());
         let before = self.mark.event_before();
         self.mark.followed_by(tick);
         self.mark.place(read).map(|heard| (heard, before))
@@ -217,6 +222,22 @@ impl Mark {
     /// moves made while it was, and after input went unheard.
     pub(super) fn event_before(&self) -> Option<u32> {
         self.last_event
+    }
+
+    /// The pointer was `read` (on its screens): read on screens other than
+    /// the last read, the event before is forgotten.
+    fn read_on(&mut self, read: Option<&Placed>) {
+        let Some(read) = read else {
+            return;
+        };
+        let other = self
+            .screens
+            .as_ref()
+            .is_some_and(|screens| !Arc::ptr_eq(screens, &read.on));
+        if other {
+            self.last_event = None;
+        }
+        self.screens = Some(Arc::clone(&read.on));
     }
 
     /// The user's event at `tick` was heard: the next one's position goes

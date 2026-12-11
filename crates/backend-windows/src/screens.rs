@@ -47,16 +47,18 @@ pub(crate) struct Screens {
 thread_local! {
     /// The message thread's last reading, when it was whole.
     static PLACING: RefCell<Option<Screens>> = const { RefCell::new(None) };
-    /// The milliseconds since boot at which the corner last moved (or the
-    /// screens came or went): input posted before then carries places
-    /// counted from the corner before.
+    /// The milliseconds since boot at which the screens last changed (their
+    /// corner, a monitor's place or size, or the screens coming or going):
+    /// input posted before then carries places on the screens before.
     static MOVED: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// The screens as the message thread last read them, for the place of an
 /// input posted at tick count `posted`; `None` before the first reading,
-/// when the last was not whole, or for input posted before the corner
-/// last moved, or in that same tick, which cannot tell.
+/// when the last was not whole, or for input posted before the screens
+/// last changed, or in that same tick, which cannot tell. While they do
+/// not change, the reading is the same one, layout and all: positions on
+/// it compare by it.
 pub(crate) fn placing(posted: u32) -> Option<Screens> {
     if posted_before(posted, since_boot(), MOVED.get()) {
         return None;
@@ -84,15 +86,25 @@ fn since_boot() -> u64 {
 
 /// Reads the screens on the message thread and keeps the reading, for
 /// the runtime and for positions; whether it differs from the last kept.
+/// A reading the same as the last leaves the last in place.
 pub(crate) fn keep(remote: &Remote) -> bool {
     let read = read();
-    let corner = read.as_ref().ok().map(|screens| screens.corner);
-    let before = PLACING.with_borrow(|kept| kept.as_ref().map(|screens| screens.corner));
-    if corner != before {
+    let changed = PLACING.with_borrow(|kept| !same_screens(read.as_ref().ok(), kept.as_ref()));
+    if changed {
         MOVED.set(Some(since_boot()));
+        PLACING.set(read.as_ref().ok().cloned());
     }
-    PLACING.set(read.as_ref().ok().cloned());
     remote.keep_screens(read.map(|screens| Layout::clone(&screens.layout)))
+}
+
+/// Whether `read` is the screens `kept` already: the same layout counted
+/// from the same corner, or neither whole.
+fn same_screens(read: Option<&Screens>, kept: Option<&Screens>) -> bool {
+    match (read, kept) {
+        (Some(read), Some(kept)) => read.corner == kept.corner && read.layout == kept.layout,
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 impl Remote {

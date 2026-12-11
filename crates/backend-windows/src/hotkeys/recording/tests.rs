@@ -160,6 +160,19 @@ fn after_input_went_unheard_a_position_goes_at_its_own_event() {
 }
 
 #[test]
+fn the_first_position_on_other_screens_goes_at_its_own_event() {
+    // So a pointer put elsewhere as the screens changed is not credited to
+    // the event before.
+    let (screens, other) = (one_screen(), one_screen());
+    let mut recording = recording();
+    assert!(recording.place(read_at(1, 1, &screens), 500).is_some());
+    let (_, before) = recording.place(read_at(2, 1, &other), 2_000).unwrap();
+    assert_eq!(before, None);
+    let (_, before) = recording.place(read_at(3, 1, &other), 2_030).unwrap();
+    assert_eq!(before, Some(2_000));
+}
+
+#[test]
 fn the_first_position_after_the_pointer_was_hidden_goes_at_its_own_event() {
     // So it never covers a move made while the pointer was hidden.
     let screens = one_screen();

@@ -257,6 +257,8 @@ struct Active {
     send: Sink,
     /// The hotkey id Windows reports and the action, for each one it took.
     ids: Vec<(i32, Action)>,
+    /// The combination each id was registered with, as Windows took it.
+    combinations: Combinations,
     watching: Watching,
     registered: Registered,
     bindings: Bindings,
@@ -1100,14 +1102,16 @@ fn with_active(
 /// and which Windows refused.
 fn register(hwnd: HWND, wish: &Wish) -> Active {
     let mut ids = Vec::new();
+    let mut combinations = Vec::new();
     let mut taken = Vec::new();
     let mut refused = Vec::new();
     for (action, binding) in wish.bindings.actions() {
         let live: Vec<i32> = ids.iter().map(|&(id, _)| id).collect();
         let id = rebind::next_id(&live);
         match register_one(hwnd, id, binding) {
-            Ok(()) => {
+            Ok(combination) => {
                 ids.push((id, action));
+                combinations.push((id, combination));
                 taken.push((action, binding));
             }
             Err(why) => refused.push(Unregistered {
@@ -1118,7 +1122,7 @@ fn register(hwnd: HWND, wish: &Wish) -> Active {
     }
     // A refused binding's keys stay refused too: the safe side, should
     // another program's hotkey on it be the user's.
-    let triggers = Triggers::bound(&wish.bindings, |binding| setting_off(binding.key()));
+    let triggers = Triggers::bound(&wish.bindings, setting_off);
     (wish.send)(HotkeyEvent::Triggers(triggers));
     let status = if refused.is_empty() {
         HotkeyStatus::Available
@@ -1131,8 +1135,9 @@ fn register(hwnd: HWND, wish: &Wish) -> Active {
         own: Arc::clone(&wish.own),
         send: Arc::clone(&wish.send),
         ids,
+        combinations,
         watching: Watching::default(),
-        registered: Registered::new(taken, |binding| set_off_here(binding.key())),
+        registered: Registered::new(taken, set_off_here),
         bindings: wish.bindings,
         recording: None,
         reserved: None,
@@ -1163,17 +1168,19 @@ fn not_yet(binding: Binding) -> Option<NotRegistered> {
         let why = "its key is another key on one of your keyboard layouts";
         return Some(NotRegistered::Failed(why.to_owned().into()));
     }
-    shares_its_virtual_key(key).then_some(NotRegistered::SharesKey)
+    shares_its_virtual_key(binding).then_some(NotRegistered::SharesKey)
 }
 
-/// Whether another key the program can send gives `key`'s virtual key on
-/// this thread's layout or an installed one with a code of its own, so
-/// Windows fires a hotkey on `key` from either and raw input reads them as
-/// two keys. A key the program sends by `key`'s own code (Zenkaku/Hankaku
-/// as F24) reads back as `key` and is no other key here.
-fn shares_its_virtual_key(key: Key) -> bool {
+/// Whether another key the program can send gives the virtual key
+/// `binding` registers, on this thread's layout or an installed one, with
+/// a code of its own, so Windows fires the hotkey from either and raw
+/// input reads them as two keys. A key the program sends by its key's own
+/// code (Zenkaku/Hankaku as F24) reads back as that key and is no other
+/// key here.
+fn shares_its_virtual_key(binding: Binding) -> bool {
+    let key = binding.key();
     let own = code(key);
-    setting_off(key)
+    setting_off(binding)
         .into_iter()
         .any(|other| other != key && code(other) != own)
 }
@@ -1193,8 +1200,13 @@ fn moves(given: &[Option<u16>]) -> bool {
     given.windows(2).any(|pair| pair[0] != pair[1])
 }
 
+/// Each registered id and the combination (modifiers, virtual key) it was
+/// registered with: what Windows matches, whatever the layout says now.
+type Combinations = Vec<(i32, (u32, u32))>;
+
+/// Registers `binding` as hotkey `id`; the combination Windows took.
 #[allow(unsafe_code)]
-fn register_one(hwnd: HWND, id: i32, binding: Binding) -> Result<(), NotRegistered> {
+fn register_one(hwnd: HWND, id: i32, binding: Binding) -> Result<(u32, u32), NotRegistered> {
     if let Some(why) = not_yet(binding) {
         return Err(why);
     }
@@ -1207,7 +1219,7 @@ fn register_one(hwnd: HWND, id: i32, binding: Binding) -> Result<(), NotRegister
     };
     // SAFETY: `hwnd` is this thread's live window; no pointers.
     if unsafe { RegisterHotKey(hwnd, id, modifiers, vk) } != 0 {
-        return Ok(());
+        return Ok((modifiers, vk));
     }
     let err = io::Error::last_os_error();
     let taken = i64::from(ERROR_HOTKEY_ALREADY_REGISTERED);
@@ -1223,7 +1235,7 @@ fn register_one(hwnd: HWND, id: i32, binding: Binding) -> Result<(), NotRegister
 /// keypad Enter) are one hotkey to Windows. `None` for a key without a
 /// virtual key.
 fn combination(binding: Binding) -> Option<(u32, u32)> {
-    let vk = held_as(binding).or_else(|| virtual_key(binding.key()))?;
+    let vk = registered_key(binding)?;
     let modifiers = binding
         .modifiers()
         .iter()
@@ -1304,17 +1316,19 @@ fn layouts() -> Vec<HKL> {
     layouts
 }
 
-/// The keys whose press sets off a hotkey on `key`: every key the program
-/// can send that one of the installed layouts gives the virtual key it was
-/// registered with (Enter and keypad Enter; Home and keypad 7, which
-/// NumLock decides between; Z for a Y on a German layout), and `key`
-/// itself whatever it maps to. A layout installed later is not covered
-/// until the hotkeys are registered again.
-/// The keys that set off a hotkey on `key` on this thread's layout, the one
-/// it was registered with: what raw input matches a stop against, so a key
-/// another layout maps there (Z for a Y) stops nothing Windows would not.
-fn set_off_here(key: Key) -> Vec<Key> {
-    let Some(vk) = virtual_key(key) else {
+/// The virtual key `binding` registers on this thread's layout: its key's,
+/// or Break's for Pause with Ctrl ([`held_as`]).
+fn registered_key(binding: Binding) -> Option<u16> {
+    held_as(binding).or_else(|| virtual_key(binding.key()))
+}
+
+/// The keys that set off a hotkey on `binding` on this thread's layout,
+/// the one it was registered with: what raw input matches a stop against,
+/// so a key another layout maps there (Z for a Y) stops nothing Windows
+/// would not.
+fn set_off_here(binding: Binding) -> Vec<Key> {
+    let key = binding.key();
+    let Some(vk) = registered_key(binding) else {
         return vec![key];
     };
     let mut keys = vec![key];
@@ -1322,8 +1336,15 @@ fn set_off_here(key: Key) -> Vec<Key> {
     keys
 }
 
-fn setting_off(key: Key) -> Vec<Key> {
-    let Some(vk) = virtual_key(key) else {
+/// The keys whose press sets off a hotkey on `binding`: every key the
+/// program can send that one of the installed layouts gives the virtual
+/// key it was registered with (Enter and keypad Enter; Home and keypad 7,
+/// which NumLock decides between; Z for a Y on a German layout), and its
+/// key itself whatever it maps to. A layout installed later is not covered
+/// until the hotkeys are registered again.
+fn setting_off(binding: Binding) -> Vec<Key> {
+    let key = binding.key();
+    let Some(vk) = registered_key(binding) else {
         return vec![key];
     };
     let layouts = layouts();

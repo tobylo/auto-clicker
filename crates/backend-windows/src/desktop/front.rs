@@ -18,7 +18,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetForegroundWindow,
     GetMessagePos, GetMessageW, MSG, PostMessageW, PostQuitMessage, RegisterClassW, SW_SHOW,
     SetCursor, ShowCursor, ShowWindow, UnregisterClassW, WM_APP, WM_DESTROY, WM_KEYUP,
-    WM_LBUTTONUP, WM_SETCURSOR, WM_SYSKEYUP, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_SETCURSOR, WM_SYSKEYUP, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    WS_VISIBLE,
 };
 
 use super::{Area, Point};
@@ -33,8 +34,9 @@ static CLASSES: AtomicU64 = AtomicU64::new(0);
 static KEY_UPS: [AtomicU32; 256] = [const { AtomicU32::new(0) }; 256];
 /// How many left button-ups the test's windows were sent.
 static LEFT_UPS: AtomicU32 = AtomicU32::new(0);
-/// Where the pointer was for each of them, in screen coordinates.
-static LEFT_UPS_AT: Mutex<Vec<Point>> = Mutex::new(Vec::new());
+/// Where the pointer was for each left button-down (`true`) and button-up
+/// the test's windows were sent, in screen coordinates.
+static LEFT_BUTTON_AT: Mutex<Vec<(bool, Point)>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// Whether this thread's window hides the pointer over it.
@@ -107,11 +109,11 @@ impl Front {
         LEFT_UPS.load(Ordering::Acquire)
     }
 
-    /// Where the pointer was for each left button-up the test's windows
-    /// were sent since the process started, in order: in physical pixels
-    /// once the process is per-monitor DPI aware.
-    pub fn left_ups_at() -> Vec<Point> {
-        LEFT_UPS_AT
+    /// Where the pointer was for each left button-down (`true`) and
+    /// button-up the test's windows were sent since the process started, in
+    /// order: in physical pixels once the process is per-monitor DPI aware.
+    pub fn left_button_at() -> Vec<(bool, Point)> {
+        LEFT_BUTTON_AT
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -265,28 +267,35 @@ unsafe extern "system" fn procedure(
             unsafe { SetCursor(null_mut()) };
             1
         }
-        WM_LBUTTONUP => {
-            // SAFETY: plain call; where the pointer was for this message,
-            // each half a signed 16-bit coordinate.
-            let at = unsafe { GetMessagePos() };
-            let half = |bits: u32| {
-                i32::from(i16::from_ne_bytes(
-                    u16::try_from(bits & 0xFFFF).unwrap_or(0).to_ne_bytes(),
-                ))
-            };
-            let point = Point {
-                x: half(at),
-                y: half(at >> 16),
-            };
-            LEFT_UPS_AT
+        WM_LBUTTONDOWN | WM_LBUTTONUP => {
+            let down = message == WM_LBUTTONDOWN;
+            LEFT_BUTTON_AT
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .push(point);
-            LEFT_UPS.fetch_add(1, Ordering::AcqRel);
+                .push((down, message_point()));
+            if !down {
+                LEFT_UPS.fetch_add(1, Ordering::AcqRel);
+            }
             // SAFETY: what Windows passed in.
             unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
         }
         // SAFETY: what Windows passed in.
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+/// Where the pointer was for the message this thread took last, in screen
+/// coordinates: each half a signed 16-bit coordinate.
+#[allow(unsafe_code)]
+fn message_point() -> Point {
+    // SAFETY: plain call.
+    let at = unsafe { GetMessagePos() };
+    let half = |bits: u32| {
+        let [low, high, ..] = bits.to_le_bytes();
+        i32::from(i16::from_le_bytes([low, high]))
+    };
+    Point {
+        x: half(at),
+        y: half(at >> 16),
     }
 }

@@ -24,11 +24,36 @@ fn saved(home: &Home) -> Vec<String> {
     saved
 }
 
-/// How many times `recording` has `change` of `what`.
-fn count(recording: &str, change: &str, what: &str) -> usize {
-    recording
-        .matches(&format!(r#""{change}","{what}"]"#))
-        .count()
+/// What a recording holds, without its keys: how many positions, moves,
+/// presses and releases, and where its positions came from. Test output
+/// never shows what was typed.
+fn shape(recording: &str) -> String {
+    let changes = |change: &str| recording.matches(&format!(r#","{change}""#)).count();
+    format!(
+        "{} at, {} move, {} press, {} release, windows positions: {}",
+        changes("at"),
+        changes("move"),
+        changes("press"),
+        changes("release"),
+        recording.contains(r#""positions_from":"windows""#)
+    )
+}
+
+/// A recording's entries the tests count: what happened, to which key.
+const PRESS_LEFT: &str = r#""press","BTN_LEFT"]"#;
+const RELEASE_LEFT: &str = r#""release","BTN_LEFT"]"#;
+const PRESS_F13: &str = r#""press","KEY_F13"]"#;
+const RELEASE_F13: &str = r#""release","KEY_F13"]"#;
+
+/// Asserts `recording` has `entry` `times` times, saying only its shape
+/// when it does not.
+fn has(recording: &str, entry: &str, times: usize) {
+    assert_eq!(
+        recording.matches(entry).count(),
+        times,
+        "{}",
+        shape(recording)
+    );
 }
 
 #[test]
@@ -62,24 +87,16 @@ fn a_recording_by_hotkey_keeps_the_users_clicks_and_keys_and_leaves_its_hotkey_o
         sleep(Duration::from_millis(300));
         combination(F7);
         let recording = wait_for("the recording saved", || saved(&home).pop());
-        println!("hotkeys off: {no_hotkeys}: {recording}");
+        println!("hotkeys off: {no_hotkeys}: {}", shape(&recording));
         // The clicks: the one that brought the game in front, if it was
         // clicked, and the test's.
         let clicks = if no_hotkeys { 2 } else { 1 };
-        assert_eq!(
-            count(&recording, "press", "BTN_LEFT"),
-            clicks,
-            "{recording}"
-        );
-        assert_eq!(
-            count(&recording, "release", "BTN_LEFT"),
-            clicks,
-            "{recording}"
-        );
-        assert_eq!(count(&recording, "press", "KEY_F13"), 1, "{recording}");
-        assert_eq!(count(&recording, "release", "KEY_F13"), 1, "{recording}");
+        has(&recording, PRESS_LEFT, clicks);
+        has(&recording, RELEASE_LEFT, clicks);
+        has(&recording, PRESS_F13, 1);
+        has(&recording, RELEASE_F13, 1);
         for hotkey in ["KEY_F7", "KEY_LEFTCTRL", "KEY_LEFTSHIFT"] {
-            assert!(!recording.contains(hotkey), "{hotkey} in {recording}");
+            assert!(!recording.contains(hotkey), "{hotkey} in the recording");
         }
         // It plays back to the same clicks from its hotkey, which at idle
         // needs a plain window in front (where they land:
@@ -112,9 +129,10 @@ fn by(x: i32, y: i32) -> desktop::Point {
     desktop::Point { x, y }
 }
 
-/// The left button-ups the test's windows heard after the first `since`.
-fn clicked_since(since: usize) -> Vec<desktop::Point> {
-    desktop::Front::left_ups_at().split_off(since)
+/// The left button-downs (`true`) and button-ups the test's windows heard
+/// after the first `since`, with where each was.
+fn clicked_since(since: usize) -> Vec<(bool, desktop::Point)> {
+    desktop::Front::left_button_at().split_off(since)
 }
 
 #[test]
@@ -137,7 +155,7 @@ fn a_recording_replays_to_the_same_clicks_at_the_same_places() {
     })
     .unwrap();
     assert!(front.in_front(), "the window lost the focus");
-    let since = desktop::Front::left_ups_at().len();
+    let since = desktop::Front::left_button_at().len();
     // Moves as a mouse makes them, then a click where they left the
     // pointer, with no motion of its own.
     for _ in 0..3 {
@@ -159,13 +177,15 @@ fn a_recording_replays_to_the_same_clicks_at_the_same_places() {
     sleep(Duration::from_millis(200));
     let ended_at = desktop::pointer().unwrap();
     let clicked = clicked_since(since);
-    assert_eq!(clicked.len(), 2, "{clicked:?}");
+    // Each click's press and release, where each went.
+    assert_eq!(clicked.len(), 4, "{clicked:?}");
     combination(F7);
     let recording = wait_for("the recording saved", || saved(&home).pop());
-    println!("recorded: {recording}");
+    println!("recorded: {}", shape(&recording));
     assert!(
         recording.contains(r#""positions_from":"windows""#),
-        "{recording}"
+        "{}",
+        shape(&recording)
     );
     // From elsewhere, it plays back to the same clicks at the same places,
     // and leaves the pointer where the recording's last move did.
@@ -175,7 +195,7 @@ fn a_recording_replays_to_the_same_clicks_at_the_same_places() {
     })
     .unwrap();
     sleep(REOPEN);
-    let since = desktop::Front::left_ups_at().len();
+    let since = desktop::Front::left_button_at().len();
     combination(F8);
     let played = wait_for("the recorded clicks played", || {
         let played = clicked_since(since);
@@ -204,6 +224,7 @@ fn no_position_is_recorded_while_the_pointer_is_hidden() {
             true => hiding_in_front(),
             false => in_front(false),
         };
+        let before = saved(&home).len();
         combination(F7);
         // Read with the pointer on the tray icon: it goes back over the
         // window.
@@ -216,15 +237,19 @@ fn no_position_is_recorded_while_the_pointer_is_hidden() {
         desktop::click_moving(by(5, 5)).unwrap();
         sleep(Duration::from_millis(200));
         combination(F7);
-        let recording = wait_for("the recording saved", || saved(&home).pop());
-        println!("hiding: {hiding}: {recording}");
-        assert!(recording.contains(r#""move""#), "{recording}");
-        assert_eq!(count(&recording, "press", "BTN_LEFT"), 1, "{recording}");
+        let recording = wait_for("the recording saved", || newer(&home, before));
+        println!("hiding: {hiding}: {}", shape(&recording));
+        assert!(recording.contains(r#""move""#), "{}", shape(&recording));
+        has(&recording, PRESS_LEFT, 1);
         // The pointer was on the tray icon before it came over the window:
         // where it was then is a position like any other.
         let over_the_window = &recording[recording.find(r#""move""#).unwrap()..];
-        assert_eq!(over_the_window.contains(r#""at""#), !hiding, "{recording}");
-        forget_recordings(&home);
+        assert_eq!(
+            over_the_window.contains(r#""at""#),
+            !hiding,
+            "{}",
+            shape(&recording)
+        );
         drop(front);
     }
     drop(home);
@@ -242,16 +267,9 @@ fn hiding_in_front() -> desktop::Front {
     front
 }
 
-/// Removes the recordings the daemon saved, but the one [`with_hotkeys`]
-/// put there.
-fn forget_recordings(home: &Home) {
-    let recordings = home.0.join(r"local\auto-clicker\recordings");
-    let saved = std::fs::read_dir(recordings)
-        .unwrap()
-        .map(|file| file.unwrap().path());
-    for path in
-        saved.filter(|path| path.file_name().and_then(|name| name.to_str()) != Some(HELD_F13))
-    {
-        std::fs::remove_file(path).unwrap();
-    }
+/// The newest recording saved, once there are more than `before`: each
+/// is named by its time, so the newest is the last. Nothing is removed.
+fn newer(home: &Home, before: usize) -> Option<String> {
+    let mut all = saved(home);
+    if all.len() > before { all.pop() } else { None }
 }

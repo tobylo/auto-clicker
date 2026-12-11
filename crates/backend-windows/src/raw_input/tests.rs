@@ -297,3 +297,9 @@ fn a_claim_stands_when_only_an_old_removal_is_refused_again() {
     assert_eq!(REGISTERED.get(), devices(true, true));
     assert_eq!(SHARES.get(), Shares::default().with(Holder::Hotkeys, true));
 }
+
+#[test]
+fn a_keyboard_overrun_is_input_lost() {
+    assert!(overrun(raw_key(0xff, 0, 0)));
+    assert!(!overrun(raw_key(0x1e, 0x41, 0)));
+}

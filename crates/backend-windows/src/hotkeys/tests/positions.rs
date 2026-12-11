@@ -131,11 +131,13 @@ fn a_position_delivered_after_its_event_goes_at_that_events_instant() {
     deliver(vec![key(1, 100)]);
     std::thread::sleep(Duration::from_millis(30));
     deliver(vec![motion(1, 100)]);
-    // Another recording's does not take it.
-    deliver(vec![key(1, 200)]);
-    std::thread::sleep(Duration::from_millis(30));
+    // Another recording's does not take it: an instant no tick count
+    // gives (an hour ahead) is left where it is.
+    let ahead = Instant::now() + Duration::from_secs(3_600);
+    crate::hotkeys::LAST_HEARD.set(Some((1, 200, ahead)));
     deliver(vec![motion(2, 200)]);
     let instants = instants.lock().unwrap();
     assert_eq!(instants[0].1, instants[1].1);
-    assert_ne!(instants[2].1, instants[3].1);
+    assert_eq!(instants[2].0, 2);
+    assert!(instants[2].1 < ahead, "{:?}", instants[2]);
 }
