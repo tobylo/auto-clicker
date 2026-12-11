@@ -1149,7 +1149,7 @@ fn every_key_the_program_can_send_is_heard_as_itself_in_raw_input() {
     // What the test sent may be shown; what else was heard (someone
     // typing meanwhile) is only counted.
     let missed: Vec<&(u16, bool)> = sent.iter().filter(|key| !heard.contains(key)).collect();
-    let extra = heard.iter().filter(|key| !sent.contains(key)).count();
+    let extra = heard.len().saturating_sub(sent.len() - missed.len());
     println!(
         "{} keys swept; missed {missed:?}; {extra} extra",
         keys.len()
@@ -1203,7 +1203,11 @@ const fn scan(scan: u8, extended: bool) -> Code {
 
 /// Where `heard` first differs from `wanted`, without the keys heard.
 fn differs(heard: &[(u16, bool)], wanted: &[(u16, bool)]) -> String {
-    let first = heard.iter().zip(wanted).position(|(got, want)| got != want);
+    let first = heard
+        .iter()
+        .zip(wanted)
+        .position(|(got, want)| got != want)
+        .or((heard.len() != wanted.len()).then(|| heard.len().min(wanted.len())));
     format!(
         "{} keys heard, {} wanted, first different at {first:?}",
         heard.len(),
