@@ -11,12 +11,13 @@
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{UnregisterHotKey, VK_PAUSE, VK_SNAPSHOT};
 use windows_sys::Win32::UI::Input::{GetRegisteredRawInputDevices, RAWINPUTDEVICE};
 
 use super::*;
 use crate::message_thread::tests::{ARRIVAL, JOIN, started};
 
+mod positions;
 mod rebinding;
 
 /// One test at a time: what they register is shared.
@@ -98,7 +99,7 @@ fn the_keyboard_is_read_only_while_asked_and_the_hotkeys_go_with_their_reader() 
     let reading = thread.remote().read_hotkeys(rare(), own(), sink).unwrap();
     assert_eq!(
         next(&received),
-        HotkeyEvent::Triggers(Triggers::bound(&rare(), |b| setting_off(b.key())))
+        HotkeyEvent::Triggers(Triggers::bound(&rare(), setting_off))
     );
     assert_eq!(
         next(&received),
@@ -142,7 +143,7 @@ fn a_replaced_readers_end_leaves_its_replacements_hotkeys() {
     drop(first);
     assert_eq!(
         next(&second),
-        HotkeyEvent::Triggers(Triggers::bound(&rare(), |b| setting_off(b.key())))
+        HotkeyEvent::Triggers(Triggers::bound(&rare(), setting_off))
     );
     assert_eq!(next(&second), HotkeyEvent::Status(HotkeyStatus::Available));
     // Raw input read for the replacement shows the thread got past the
@@ -215,22 +216,43 @@ fn the_windows_end_stops_the_reading_and_frees_the_hotkeys() {
 #[test]
 fn a_hotkey_is_set_off_by_every_key_windows_gives_its_virtual_key() {
     let key = |name| Key::from_name(name).unwrap();
-    let enter = setting_off(key("enter"));
+    let enter = setting_off(binding("Ctrl+Shift+Enter"));
     assert!(
         enter.contains(&key("enter")) && enter.contains(&key("kpenter")),
         "{enter:?}"
     );
-    assert_eq!(setting_off(key("f6")), [key("f6")]);
+    assert_eq!(setting_off(binding("Ctrl+Shift+F6")), [key("f6")]);
+    // Ctrl+Pause registers Break's virtual key, which no other key gives.
+    assert_eq!(setting_off(binding("Ctrl+Shift+Pause")), [key("pause")]);
 }
 
 /// Lets go of these keys (by scan code) when dropped, so a test that fails
 /// leaves nothing down.
-pub(super) struct LetGo<'a>(&'a [u16]);
+pub(super) struct LetGo<'a>(pub(super) &'a [u16]);
 
 impl Drop for LetGo<'_> {
+    /// Sends the releases until Windows takes them, for up to ten seconds
+    /// (a desktop switch refuses them meanwhile).
     fn drop(&mut self) {
         let up: Vec<(u16, bool)> = self.0.iter().map(|&scan| (scan, false)).collect();
-        let _ = crate::desktop::keys(&up);
+        until_taken(|| crate::desktop::keys(&up));
+    }
+}
+
+/// Tries `send` until it succeeds, for up to ten seconds.
+fn until_taken(send: impl Fn() -> std::io::Result<()>) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while send().is_err() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Lets go of Break (`E0 46`) when dropped.
+struct LetGoBreak;
+
+impl Drop for LetGoBreak {
+    fn drop(&mut self) {
+        until_taken(|| crate::desktop::key(0x46, true, false));
     }
 }
 
@@ -295,6 +317,53 @@ fn a_tap_seen_both_ways_while_stops_are_read_fires_once() {
 
 #[test]
 #[ignore = "registers hotkeys and presses keys, which needs a desktop: run in the WN01 VM through `vm run`"]
+fn hotkeys_on_alt_printscreen_and_ctrl_pause_fire_from_a_keyboards_codes() {
+    use crate::desktop::keys;
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let (thread, _) = started();
+    let (sink, received) = sink();
+    let bindings = Bindings {
+        toggle_clicking: binding("Ctrl+Alt+Shift+Pause"),
+        toggle_recording: binding("Alt+SysRq"),
+        ..rare()
+    };
+    let reading = thread.remote().read_hotkeys(bindings, own(), sink).unwrap();
+    next(&received);
+    assert_eq!(
+        next(&received),
+        HotkeyEvent::Status(HotkeyStatus::Available)
+    );
+    // Every key the test presses, Break's E0 46 included, goes up should
+    // the test fail before its own releases.
+    let up = LetGo(&[0x1d, 0x38, 0x2a, 0x54]);
+    let let_go_of_break = LetGoBreak;
+    // Break (E0 46) under Ctrl, Alt and Shift, as a keyboard sends it.
+    keys(&[(0x1d, true), (0x38, true), (0x2a, true)]).unwrap();
+    crate::desktop::key(0x46, true, true).unwrap();
+    crate::desktop::key(0x46, true, false).unwrap();
+    keys(&[(0x2a, false), (0x38, false), (0x1d, false)]).unwrap();
+    // PrintScreen as 0x54 under Alt.
+    keys(&[(0x38, true), (0x54, true), (0x54, false), (0x38, false)]).unwrap();
+    // Every release went: nothing more is sent at the end.
+    std::mem::forget(up);
+    std::mem::forget(let_go_of_break);
+    let fired: Vec<_> = arrived(&received, Duration::from_millis(500))
+        .into_iter()
+        .filter(|event| matches!(event, HotkeyEvent::Fired(_)))
+        .collect();
+    assert_eq!(
+        fired,
+        [
+            HotkeyEvent::Fired(Action::ToggleClicking),
+            HotkeyEvent::Fired(Action::ToggleRecording)
+        ]
+    );
+    drop(reading);
+    thread.quit_and_join(JOIN).unwrap();
+}
+
+#[test]
+#[ignore = "registers hotkeys and presses keys, which needs a desktop: run in the WN01 VM through `vm run`"]
 fn releases_queued_before_a_hotkey_go_first_however_many() {
     use crate::desktop::keys;
     const MODIFIERS: [u16; 3] = [0x1d, 0x38, 0x2a];
@@ -337,11 +406,38 @@ fn releases_queued_before_a_hotkey_go_first_however_many() {
 }
 
 #[test]
-fn a_hotkey_on_a_key_raw_input_reports_otherwise_is_not_registered_yet() {
-    for text in ["Ctrl+Alt+SysRq", "Ctrl+Shift+Pause"] {
-        assert!(not_yet(binding(text)).is_some(), "{text}");
+fn a_hotkey_is_registered_on_any_key_a_binding_names_and_none_names_hangeul_or_hanja() {
+    for text in ["Ctrl+Alt+SysRq", "Ctrl+Shift+Pause", "Ctrl+Shift+F6"] {
+        assert_eq!(not_yet(binding(text)), None, "{text}");
     }
-    assert_eq!(not_yet(binding("Ctrl+Shift+F6")), None);
+    // Hangeul and Hanja, whose codes from a keyboard are not measured.
+    for code in [122, 123] {
+        let key = Key::new(code).unwrap();
+        let ctrl = auto_clicker_core::hotkeys::Modifiers::default().with(Modifier::Ctrl);
+        assert_eq!(Binding::new(ctrl, key), None);
+    }
+}
+
+#[test]
+fn only_pause_is_held_as_break() {
+    let key = |name| Key::from_name(name).unwrap();
+    assert!(as_break(key("pause"), || true));
+    assert!(!as_break(key("pause"), || false));
+    assert!(!as_break(key("scrolllock"), || true));
+}
+
+#[test]
+fn ctrl_and_pause_is_registered_as_break() {
+    let cases = [
+        ("Ctrl+Pause", VK_CANCEL),
+        ("Ctrl+Shift+Pause", VK_CANCEL),
+        ("Shift+Pause", VK_PAUSE),
+        ("Alt+SysRq", VK_SNAPSHOT),
+    ];
+    for (text, vk) in cases {
+        let registered = combination(binding(text)).map(|(_, vk)| vk);
+        assert_eq!(registered, Some(u32::from(vk)), "{text}");
+    }
 }
 
 #[test]
@@ -365,6 +461,40 @@ fn each_registration_takes_an_id_of_its_own_and_never_a_live_one() {
 }
 
 #[test]
+fn a_hotkey_on_a_key_that_shares_its_virtual_key_is_not_registered() {
+    let shared = Some(NotRegistered::SharesKey);
+    for text in [
+        "Ctrl+Shift+Enter",
+        "Ctrl+Shift+KPEnter",
+        "Ctrl+Shift+Home",
+        "Ctrl+Shift+End",
+        "Ctrl+Shift+Up",
+        "Ctrl+Shift+Down",
+        "Ctrl+Shift+Left",
+        "Ctrl+Shift+Right",
+        "Ctrl+Shift+PageUp",
+        "Ctrl+Shift+PageDown",
+        "Ctrl+Shift+Insert",
+        "Ctrl+Shift+Delete",
+        "Ctrl+Shift+KP0",
+        "Ctrl+Shift+KP1",
+        "Ctrl+Shift+KP2",
+        "Ctrl+Shift+KP3",
+        "Ctrl+Shift+KP4",
+        "Ctrl+Shift+KP6",
+        "Ctrl+Shift+KP7",
+        "Ctrl+Shift+KP8",
+        "Ctrl+Shift+KP9",
+        "Ctrl+Shift+KPDot",
+    ] {
+        assert_eq!(not_yet(binding(text)), shared, "{text}");
+    }
+    assert_eq!(not_yet(binding("Ctrl+Shift+F7")), None);
+    // Zenkaku/Hankaku goes as F24's own code: F24 is no shared key.
+    assert_eq!(not_yet(binding("Ctrl+Alt+Shift+F24")), None);
+}
+
+#[test]
 fn a_key_the_layouts_disagree_on_moves() {
     assert!(moves(&[Some(0x59), Some(0x5a)]));
     assert!(!moves(&[Some(0x75), Some(0x75), Some(0x75)]));
@@ -384,17 +514,17 @@ fn heard_input_is_stamped_with_how_long_ago_it_happened() {
 
 /// A key the recording heard at `tick`, sent nowhere; firing `action` when
 /// given.
-fn heard_key(code: u16, pressed: bool, fired: Option<Action>, tick: u32) -> Sent {
+pub(super) fn heard_key(code: u16, pressed: bool, fired: Option<Action>, tick: u32) -> Sent {
     let nowhere: RecordSink = Arc::new(|_, _| {});
     let input = KeyInput::new(code, pressed);
     let input = match fired {
         Some(action) => input.firing(action),
         None => input,
     };
-    Sent::Heard(nowhere, 1, Heard::Key(input), tick)
+    Sent::Heard(nowhere, 1, Heard::Key(input), At::Tick(tick))
 }
 
-fn fired_event(action: Action) -> Sent {
+pub(super) fn fired_event(action: Action) -> Sent {
     let nowhere: Sink = Arc::new(|_| {});
     Sent::Hotkey(nowhere, HotkeyEvent::Fired(action))
 }

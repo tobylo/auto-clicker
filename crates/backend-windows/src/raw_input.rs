@@ -18,7 +18,10 @@ use std::ptr::null_mut;
 
 use auto_clicker_core::log;
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC_EX, MapVirtualKeyW};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_DELETE, VK_DOWN, VK_END, VK_HOME, VK_INSERT, VK_LEFT,
+    VK_NEXT, VK_PRIOR, VK_RIGHT, VK_UP,
+};
 use windows_sys::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
     RID_INPUT, RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDEV_REMOVE, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
@@ -300,6 +303,16 @@ pub(crate) struct RawMouse {
     pub(crate) marked: bool,
 }
 
+impl Raw {
+    /// Whether the program sent it.
+    pub(crate) fn marked(&self) -> bool {
+        match self {
+            Raw::Key(key) => key.marked,
+            Raw::Mouse(mouse) => mouse.marked,
+        }
+    }
+}
+
 /// A `WM_INPUT` whose event Windows would not hand over: what it said is
 /// lost, so whatever was held may have changed unheard.
 pub(crate) struct Unread;
@@ -342,6 +355,8 @@ pub(crate) fn read(lparam: LPARAM) -> Result<Option<Raw>, Unread> {
     }
     Ok(match input.header.dwType {
         // SAFETY: a keyboard event, so the union holds its keyboard part.
+        RIM_TYPEKEYBOARD if overrun(unsafe { input.data.keyboard }) => return Err(Unread),
+        // SAFETY: a keyboard event, so the union holds its keyboard part.
         RIM_TYPEKEYBOARD => key(unsafe { input.data.keyboard }).map(Raw::Key),
         // SAFETY: a mouse event, so the union holds its mouse part.
         RIM_TYPEMOUSE => Some(Raw::Mouse(mouse(unsafe { input.data.mouse }))),
@@ -381,17 +396,38 @@ fn mouse(mouse: windows_sys::Win32::UI::Input::RAWMOUSE) -> RawMouse {
     }
 }
 
+/// The scan code a keyboard reports when it lost key events
+/// (`KEYBOARD_OVERRUN_MAKE_CODE`).
+const OVERRUN: u16 = 0xff;
+
+/// Whether `keyboard` says the keyboard lost key events: what was held may
+/// have changed unheard, as for an event Windows would not hand over.
+fn overrun(keyboard: windows_sys::Win32::UI::Input::RAWKEYBOARD) -> bool {
+    keyboard.MakeCode == OVERRUN
+}
+
+/// The virtual keys of the keys between the main keys and the keypad,
+/// which the keypad's keys share with NumLock off.
+const NAVIGATION: [u16; 10] = [
+    VK_INSERT, VK_DELETE, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN,
+];
+
 /// The set-1 scan code of a raw keyboard event, and whether it is an `E0`
-/// key. Another program may send a key by its virtual key alone, with no
-/// scan code: the layout's scan code for that virtual key stands in.
+/// key. Another program may send a key by its virtual key alone: raw input
+/// then reports no scan code (measured in the WN01 VM, build 26300.9974),
+/// and the layout's scan code for that virtual key stands in. The layout
+/// gives a navigation key the keypad's code, without `E0` (Right as 0x4D,
+/// keypad 6), so a navigation key, or one sent with the extended flag, is
+/// the `E0` key: what was sent as `VK_RIGHT` is Right.
 #[allow(unsafe_code)]
 fn scan_code(made: u16, flags: u32, vk: u16) -> Option<(u8, bool)> {
+    let sent_extended = flags & RI_KEY_E0 != 0;
     if made != 0 {
-        return Some((u8::try_from(made).ok()?, flags & RI_KEY_E0 != 0));
+        return Some((u8::try_from(made).ok()?, sent_extended));
     }
     // SAFETY: plain call.
     let mapped = unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC_EX) };
-    let extended = mapped & 0xff00 == 0xe000;
+    let extended = mapped & 0xff00 == 0xe000 || sent_extended || NAVIGATION.contains(&vk);
     Some((u8::try_from(mapped & 0xff).ok()?, extended)).filter(|&(scan, _)| scan != 0)
 }
 

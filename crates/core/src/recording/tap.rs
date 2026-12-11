@@ -30,11 +30,12 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
 
-use super::{KeyInput, Recorder};
+use super::{KeyInput, Layout, Point, PointerSource, Recorder, Taken};
 use crate::hotkeys::DeviceId;
 
 type Shared = Rc<RefCell<Option<Recorder>>>;
@@ -180,6 +181,10 @@ impl RecordingFeed {
             Heard::Key(input) => self.with(|recorder| recorder.key(device, input, time)),
             Heard::Motion { dx, dy } => self.motion_read(time, dx, dy),
             Heard::Wheel(notches) => self.with(|recorder| recorder.wheel(time, notches)),
+            Heard::Position { point, by, on } => self.with(|recorder| {
+                let taken = Taken { by, on: Some(&on) };
+                recorder.position(time, point, taken);
+            }),
             Heard::Held(held) => self.with(|recorder| {
                 // What the state cannot tell keeps what was heard of it,
                 // and the start hotkey's key stays left out.
@@ -224,6 +229,13 @@ pub enum Heard {
     Motion { dx: i32, dy: i32 },
     /// Whole wheel notches; positive scrolls up.
     Wheel(i32),
+    /// Where the pointer was, as `by` reported it on the screens `on`:
+    /// counted from their top-left corner, as the layout is.
+    Position {
+        point: Point,
+        by: PointerSource,
+        on: Arc<Layout>,
+    },
     /// What is held now, as the system's key state says: at the start,
     /// and again whenever what was heard may have missed a change.
     Held(HeldNow),

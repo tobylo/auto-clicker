@@ -361,6 +361,11 @@ fn every_reason_nothing_reports_the_pointer_reads_as_written() {
             "the Wayland display gave no pointer position; see the log",
             "Wayland-displayen gav ingen pekarposition; se loggen",
         ),
+        (
+            pointer(NoPointer::NotDpiAware),
+            "the program could not be made per-monitor DPI aware; see the log",
+            "programmet kunde inte göras DPI-medvetet per skärm; se loggen",
+        ),
     ];
     for (problem, english, swedish) in rows {
         let english = format!("Recordings keep movement only: {english}");
@@ -463,5 +468,19 @@ fn windows_hotkey_refusals_name_the_hotkey_and_the_program_in_front() {
     assert_eq!(
         problem::swedish(&taken),
         "snabbtangenten Ctrl+Shift+F7 fungerar inte: ett annat program använder den"
+    );
+    let shared = Problem::HotkeysRefused(vec![Unregistered {
+        hotkey: Binding::parse("Ctrl+Shift+Enter").unwrap(),
+        why: NotRegistered::SharesKey,
+    }]);
+    assert_eq!(
+        shared.to_string(),
+        "hotkey Ctrl+Shift+Enter does not work: its key shares a virtual key with another key \
+         on Windows"
+    );
+    assert_eq!(
+        problem::swedish(&shared),
+        "snabbtangenten Ctrl+Shift+Enter fungerar inte: dess tangent delar virtuell tangent med \
+         en annan tangent i Windows"
     );
 }

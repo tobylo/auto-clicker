@@ -77,6 +77,7 @@ async fn each_reason_reaches_the_view_as_its_reason() {
             NoPointer::HyprlandUnreadable,
             NoPointer::HyprlandOtherDisplay,
             NoPointer::DisplayNoPosition,
+            NoPointer::NotDpiAware,
         ] {
             let d = daemon_lacking(Some(two_screens()), None, Some(why)).await;
             assert_eq!(d.no_positions(), [NoPositions::Pointer(why)]);

@@ -8,6 +8,16 @@
 //! event's own; the wheel goes in whole notches, its remainder kept for the
 //! next turn of the same recording. What the program sent is never heard
 //! (decision 8): the caller drops a marked event whole.
+//!
+//! Before each event of the user's goes the pointer's position
+//! ([`Recording::place`], WN09c): where its message says the pointer was,
+//! which is where the events before it left it, since Windows moves the
+//! pointer for an event only after posting the event. So a move takes the
+//! position of the next event, a click with no motion its own, and a click
+//! that came with motion the next event's, which playback sends before the
+//! click. An unchanged position is not sent again: a game that puts a
+//! shown pointer back in the middle after each move then gets its moves
+//! played as recorded.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,7 +25,7 @@ use std::time::Instant;
 
 use auto_clicker_core::input::{Button, Held, Key};
 use auto_clicker_core::message::Quoted;
-use auto_clicker_core::recording::{Heard, HeldNow, KeyInput};
+use auto_clicker_core::recording::{Heard, HeldNow, KeyInput, Layout, Point, PointerSource};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_DECIMAL, VK_LBUTTON, VK_MBUTTON, VK_NUMPAD0, VK_RBUTTON, VK_XBUTTON1,
@@ -28,10 +38,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     RI_MOUSE_WHEEL,
 };
 
-use super::{layouts_give, moves, virtual_key};
+use super::{down_as_break, layouts_give, moves, virtual_key};
 use crate::delivery::foreground_takes_input;
 use crate::output::keys::{self, Code};
 use crate::output::received_key;
+use crate::pointer::{Placed, Read};
 use crate::raw_input::{self, Holder, RawMouse};
 use crate::watchdog::Table;
 
@@ -94,6 +105,27 @@ pub(super) struct Recording {
     sink: RecordSink,
     /// The wheel's turn short of a whole notch.
     rest: i32,
+    /// What the next position is sent against.
+    mark: Mark,
+}
+
+/// What a position is sent against: the last one sent, and the user's
+/// last event, whose time the next position goes at.
+#[derive(Clone, Default)]
+pub(super) struct Mark {
+    /// The last position sent, and the screens it was placed on.
+    placed: Option<(Point, Arc<Layout>)>,
+    /// The tick count of the user's last event, since the pointer was last
+    /// read hidden.
+    last_event: Option<u32>,
+    /// Whether the pairing was broken (a hidden pointer, lost input, a
+    /// display notice) since a position last showed: until one shows, an
+    /// event with no position does not stand before the next.
+    broken: bool,
+    /// The display notices read until the pointer was last read: a
+    /// position read after another goes at its own event's time, since the
+    /// pointer may have been put elsewhere as the screens changed.
+    notice: Option<u64>,
 }
 
 impl Recording {
@@ -106,7 +138,12 @@ impl Recording {
             sink(id, Recorded::Lost(why.into()));
             return None;
         }
-        Some(Recording { id, sink, rest: 0 })
+        Some(Recording {
+            id,
+            sink,
+            rest: 0,
+            mark: Mark::after(crate::screens::notices()),
+        })
     }
 
     /// Its id and where what it heard goes, to send once the thread's
@@ -128,6 +165,36 @@ impl Recording {
             heard.extend(self.turn(mouse.wheel));
         }
         heard
+    }
+
+    /// Input may have gone unheard: what it knew of the last event and
+    /// position is forgotten, so the next position goes at its own event's
+    /// time.
+    pub(super) fn unheard(&mut self) {
+        self.mark = Mark {
+            broken: true,
+            ..Mark::default()
+        };
+    }
+
+    /// The position `read` before the user's event at tick count `tick`,
+    /// and the tick count of the event before it, whose time it goes at
+    /// ([`Mark::place`]); none where it goes at its own event's time. A
+    /// read that cannot be placed sends nothing and forgets nothing of the
+    /// last position sent: the next goes after this event.
+    pub(super) fn place(&mut self, read: Read, tick: u32) -> Option<(Heard, Option<u32>)> {
+        let read = match read {
+            Read::Shown(placed) => Some(placed),
+            Read::Hidden => None,
+            Read::Unplaced => {
+                self.mark.passed(tick);
+                return None;
+            }
+        };
+        self.mark.read_on(read.as_ref());
+        let before = self.mark.event_before();
+        self.mark.followed_by(tick);
+        self.mark.place(read).map(|heard| (heard, before))
     }
 
     /// The whole notches a turn of the wheel by `by` makes, with what was
@@ -157,6 +224,91 @@ impl Recording {
             }
             other => other,
         }
+    }
+}
+
+impl Mark {
+    /// What the first position is sent against, `notice` display notices
+    /// read when the recording starts: a notice before it shows breaks the
+    /// pairing as any notice does.
+    pub(super) fn after(notice: u64) -> Mark {
+        Mark {
+            notice: Some(notice),
+            ..Mark::default()
+        }
+    }
+
+    /// The tick count of the user's event before the one being handled,
+    /// the time a position before that one goes at: none, for its own
+    /// event's time, before the first, after the pointer was read hidden,
+    /// so that the first position after it is not stamped right after the
+    /// moves made while it was, and after input went unheard.
+    pub(super) fn event_before(&self) -> Option<u32> {
+        self.last_event
+    }
+
+    /// The pointer was `read`: read after a display notice the last read
+    /// came before, the event before is forgotten.
+    fn read_on(&mut self, read: Option<&Placed>) {
+        let Some(read) = read else {
+            return;
+        };
+        if self.notice.is_some_and(|notice| notice != read.notice) {
+            self.last_event = None;
+            self.broken = true;
+        }
+        self.notice = Some(read.notice);
+    }
+
+    /// The user's event at `tick` was heard with no position: the next one
+    /// goes at its time, unless the pairing was broken (a hidden pointer,
+    /// lost input, a display notice), which only a shown position mends.
+    fn passed(&mut self, tick: u32) {
+        if !self.broken {
+            self.last_event = Some(tick);
+        }
+    }
+
+    /// The user's event at `tick` was heard: the next one's position goes
+    /// at its time.
+    pub(super) fn followed_by(&mut self, tick: u32) {
+        self.last_event = Some(tick);
+    }
+
+    /// The position `point` on `on` was sent.
+    pub(super) fn sent(&mut self, point: Point, on: &Arc<Layout>) {
+        self.placed = Some((point, Arc::clone(on)));
+    }
+
+    /// The position `read`, to go before the event being handled; `None`
+    /// where the last one sent was. A pointer that is hidden or cannot be
+    /// read (`None`) is forgotten, with the event before it, so the first
+    /// read after it is sent, at its own event's time.
+    pub(super) fn place(&mut self, read: Option<Placed>) -> Option<Heard> {
+        let Some(Placed { point, on, notice }) = read else {
+            self.placed = None;
+            self.last_event = None;
+            self.broken = true;
+            return None;
+        };
+        self.broken = false;
+        let same =
+            |(last, screens): &(Point, Arc<Layout>)| *last == point && Arc::ptr_eq(screens, &on);
+        if self.placed.as_ref().is_some_and(same) {
+            return None;
+        }
+        self.sent(point, &on);
+        Some(position(Placed { point, on, notice }))
+    }
+}
+
+/// What the recording hears of the pointer `read`.
+pub(super) fn position(read: Placed) -> Heard {
+    let Placed { point, on, .. } = read;
+    Heard::Position {
+        point,
+        by: PointerSource::Windows,
+        on,
     }
 }
 
@@ -253,12 +405,14 @@ fn held_in(own: &Table, observable: bool) -> HeldNow {
 /// is held, and the state is sure of it (`Some(true)`), held or not and it
 /// cannot tell (`Some(false)`), or up (`None`). A key the installed layouts
 /// give different virtual keys is never sure: the state is read in the
-/// window in front's layout, which may not be this thread's.
+/// window in front's layout, which may not be this thread's. A keypad key
+/// held under NumLock, and Pause held with Ctrl (Break), are sure under
+/// their other virtual key.
 fn sure_of(key: Key, vk: u16, alone: bool) -> Option<bool> {
     if moves(&layouts_give(key)) {
         return Some(false);
     }
-    if number_key(key).is_some_and(down) {
+    if number_key(key).is_some_and(down) || down_as_break(key) {
         return Some(true);
     }
     down(vk).then_some(alone)

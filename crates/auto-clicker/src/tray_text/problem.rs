@@ -82,6 +82,7 @@ fn no_pointer(why: NoPointer) -> &'static str {
         NoPointer::HyprlandUnreadable => "Hyprland svarade i en form som programmet inte kan läsa",
         NoPointer::HyprlandOtherDisplay => "Hyprlands socket hör till en annan Wayland-display",
         NoPointer::DisplayNoPosition => "Wayland-displayen gav ingen pekarposition; se loggen",
+        NoPointer::NotDpiAware => "programmet kunde inte göras DPI-medvetet per skärm; se loggen",
     }
 }
 
@@ -172,6 +173,10 @@ fn unregistered(refused: &Unregistered) -> String {
         NotRegistered::Failed(why) => {
             format!("snabbtangenten {hotkey} fungerar inte: Windows nekade den: {why}")
         }
+        NotRegistered::SharesKey => format!(
+            "snabbtangenten {hotkey} fungerar inte: dess tangent delar virtuell tangent med en \
+             annan tangent i Windows"
+        ),
     }
 }
 
