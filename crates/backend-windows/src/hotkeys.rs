@@ -720,7 +720,7 @@ fn hotkey(hwnd: HWND, id: WPARAM) {
     // SAFETY: plain call; the time of the message this thread took last,
     // the WM_HOTKEY, read before the drain takes others.
     let fired_at = unsafe { GetMessageTime() }.cast_unsigned();
-    let fired_place = pointer::message_place();
+    let fired_place = place_while_recording(pointer::message_place);
     let (mut sent, mut times): (Vec<Sent>, Vec<u32>) = drain_timed(hwnd)
         .into_iter()
         .flat_map(|(time, sent)| sent.into_iter().map(move |one| (one, time)))
@@ -895,10 +895,22 @@ fn place(sent: &mut Vec<Sent>, times: &[u32], firing: Firing, binding: Binding) 
 fn input(hwnd: HWND, lparam: LPARAM) {
     // SAFETY: plain call; the time of this WM_INPUT.
     TICK.set(unsafe { GetMessageTime() }.cast_unsigned());
-    PLACE.set(pointer::message_place());
+    PLACE.set(place_while_recording(pointer::message_place));
     let mut sent = heard(hwnd, lparam);
     sent.extend(owed_reread(hwnd));
     deliver(sent);
+}
+
+/// Where the pointer was for the message being handled, as `read` says,
+/// while a recording runs; nowhere otherwise: no place is kept outside a
+/// recording.
+fn place_while_recording(read: impl FnOnce() -> (i32, i32)) -> (i32, i32) {
+    let recording = ACTIVE.with_borrow(|active| {
+        active
+            .as_ref()
+            .is_some_and(|active| active.recording.is_some())
+    });
+    if recording { read() } else { (0, 0) }
 }
 
 /// What a `WM_INPUT` says. A recording the reader no longer names stops
@@ -1065,7 +1077,7 @@ fn drain_timed(hwnd: HWND) -> Vec<(u32, Vec<Sent>)> {
             return sent;
         }
         TICK.set(message.time);
-        PLACE.set((message.pt.x, message.pt.y));
+        PLACE.set(place_while_recording(|| (message.pt.x, message.pt.y)));
         sent.push((message.time, heard(hwnd, message.lParam)));
         // SAFETY: the message as Windows queued it; its default handling
         // frees the raw input's data.

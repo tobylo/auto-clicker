@@ -1235,6 +1235,17 @@ fn alt_printscreen_and_ctrl_pause_are_heard_as_sysrq_and_pause_and_play_back_so(
         ]
     };
     let wanted: Vec<(u16, bool)> = [once(alt, sysrq), once(ctrl, pause)].repeat(2).concat();
-    assert_eq!(heard, wanted);
+    // Said without the keys heard: someone typing meanwhile stays out of
+    // the test's output.
+    let first_wrong = heard
+        .iter()
+        .zip(&wanted)
+        .position(|(got, want)| got != want);
+    assert!(
+        heard.len() == wanted.len() && first_wrong.is_none(),
+        "{} keys heard, {} wanted, first different at {first_wrong:?}",
+        heard.len(),
+        wanted.len()
+    );
     reading.end();
 }

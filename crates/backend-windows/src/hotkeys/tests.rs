@@ -237,6 +237,15 @@ impl Drop for LetGo<'_> {
     }
 }
 
+/// Lets go of Break (`E0 46`) when dropped.
+struct LetGoBreak;
+
+impl Drop for LetGoBreak {
+    fn drop(&mut self) {
+        let _ = crate::desktop::key(0x46, true, false);
+    }
+}
+
 /// The events that arrive within `within`.
 fn arrived(received: &mpsc::Receiver<HotkeyEvent>, within: Duration) -> Vec<HotkeyEvent> {
     let deadline = Instant::now() + within;
@@ -314,7 +323,10 @@ fn hotkeys_on_alt_printscreen_and_ctrl_pause_fire_from_a_keyboards_codes() {
         next(&received),
         HotkeyEvent::Status(HotkeyStatus::Available)
     );
-    let _up = LetGo(&[0x1d, 0x38, 0x2a]);
+    // Every key the test presses, Break's E0 46 included, goes up however
+    // the test ends.
+    let _up = LetGo(&[0x1d, 0x38, 0x2a, 0x54]);
+    let _break = LetGoBreak;
     // Break (E0 46) under Ctrl, Alt and Shift, as a keyboard sends it.
     keys(&[(0x1d, true), (0x38, true), (0x2a, true)]).unwrap();
     crate::desktop::key(0x46, true, true).unwrap();
