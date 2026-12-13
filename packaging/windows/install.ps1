@@ -113,8 +113,14 @@ function Lock-Install {
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $LockFile) | Out-Null
     try {
         $script:Lock = New-Object IO.FileStream($LockFile, 'OpenOrCreate', 'ReadWrite', 'None', 1, 'DeleteOnClose')
-    } catch [IO.IOException] {
-        Stop-Script 1 'another run of this script is under way for this user; let it finish first. Nothing was changed.'
+    } catch {
+        $err = $_.Exception
+        while ($err.InnerException) { $err = $err.InnerException }
+        # ERROR_SHARING_VIOLATION: another run holds it.
+        if ($err.HResult -eq -2147024864) {
+            Stop-Script 1 'another run of this script is under way for this user; let it finish first. Nothing was changed.'
+        }
+        Stop-Script 1 "the install lock $LockFile could not be made ($($err.Message)). Nothing was changed."
     }
 }
 
@@ -233,12 +239,13 @@ function Get-LogLinesSince([string]$Log, [long]$Before) {
     return @($text -split "`r?`n" | Where-Object { $_ })
 }
 
-# The watchdog's last lines, oldest first; none when they cannot be read.
+# The watchdog's last lines, oldest first; $null when they cannot be read.
 function Get-WatchdogLines {
+    if (-not (Test-Path -LiteralPath $WatchdogLog)) { return ,@() }
     try {
-        return @(Get-Content -LiteralPath $WatchdogLog -Tail 50 -ErrorAction Stop)
+        return ,@(Get-Content -LiteralPath $WatchdogLog -Tail 50 -ErrorAction Stop)
     } catch {
-        return @()
+        return $null
     }
 }
 
@@ -269,7 +276,10 @@ function Get-WatchdogReason {
             return "the watchdog could not start the program and shows why in a window titled `"$box`"; close it"
         }
     }
-    $lines = @(Get-WatchdogLines)
+    $lines = Get-WatchdogLines
+    if ($null -eq $lines) {
+        return "the watchdog has not ended, and its log $WatchdogLog could not be read; if a window running as administrator is in front, a key release may still be waiting: close that window"
+    }
     if ((Find-LastLine $lines 'maybe not delivered') -gt (Find-LastLine $lines 'delivered$|still owed')) {
         return 'a key release is still waiting; close the window running as administrator'
     }
@@ -443,9 +453,11 @@ function Set-RunEntry($Entry) {
     }
 }
 
-# Makes the Run value ours, and notes that it did, unless it was already.
+# Makes the Run value ours, and notes that it did, unless it already is.
+# Read again here: it may have changed while the program quit.
 function Set-OurRunEntry {
-    $previous = $script:PreviousRun
+    $previous = Get-RunEntry
+    $script:PreviousRun = $previous
     if (Test-Ours $previous) { return }
     if ($null -ne $previous) {
         Say "the Run value $RunName was $($previous.Data) ($($previous.Kind)); it now starts this install"
@@ -454,8 +466,10 @@ function Set-OurRunEntry {
     $script:RunChanged = $true
 }
 
+# Compared ordinally, ignoring case as the file system does.
 function Test-Ours($Entry) {
-    return $null -ne $Entry -and $Entry.Kind -eq $Ours.Kind -and $Entry.Data -eq $Ours.Data
+    if ($null -eq $Entry -or $Entry.Kind -ne $Ours.Kind) { return $false }
+    return [string]::Equals([string]$Entry.Data, $Ours.Data, [StringComparison]::OrdinalIgnoreCase)
 }
 
 # --- Install and upgrade --------------------------------------------------
@@ -552,7 +566,7 @@ function Stop-ForUpgrade {
         Stop-Installed
     } catch {
         $why = $_.Exception.Message
-        if (Test-ClosedDaemon) { Restart-AfterRefusal $why }
+        if ((Test-ClosedDaemon) -and @(Get-Installed $Daemon).Count -eq 0) { Restart-AfterRefusal $why }
         Stop-Script 1 "$why. Nothing was changed; run this again once that is done."
     }
     $script:WasRunning = Test-ClosedDaemon

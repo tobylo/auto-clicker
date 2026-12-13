@@ -30,7 +30,10 @@ $ErrorActionPreference = 'Stop'
 
 $Repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $From) { $From = Join-Path $Repository 'target\release' }
-$From = [IO.Path]::GetFullPath($From).TrimEnd('\')
+$From = [IO.Path]::GetFullPath($From)
+# Without a trailing separator, as Split-Path gives a process's folder; a
+# drive's root keeps its own.
+if ($From.Length -gt 3) { $From = $From.TrimEnd('\') }
 $Script = Join-Path $PSScriptRoot 'install.ps1'
 $Live = Join-Path $env:LOCALAPPDATA 'Programs\auto-clicker'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -157,8 +160,7 @@ function Test-BadDaemon {
 }
 
 # Runs this script refuses, changing nothing: one while another holds the
-# install lock, one whose build lies in the folder it stages in, and one
-# from the 32-bit PowerShell.
+# install lock, and one whose build lies in the folder it stages in.
 function Test-Refusals {
     $before = Get-DaemonId
     $lockFile = Join-Path $env:LOCALAPPDATA 'Programs\auto-clicker.install-lock'
@@ -173,9 +175,6 @@ function Test-Refusals {
     Copy-Item -Path (Join-Path $From '*.exe') -Destination $staged
     Check ((Invoke-Script @('-From', $staged)) -eq 1) 'an install from a build in the folder it stages in exits 1'
     Check ((Test-Path -LiteralPath (Join-Path $staged 'auto-clicker.exe')) -and (Test-SameFiles $staged)) 'and leaves that build alone'
-    $x86 = Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
-    & $x86 -NoProfile -ExecutionPolicy Bypass -File $Script -From $From | Write-Host
-    Check ($LASTEXITCODE -eq 1) 'an install from the 32-bit PowerShell exits 1'
     Remove-Item -LiteralPath "$Live.new" -Recurse -Force
     Check ((Test-Runs) -and (Get-DaemonId) -eq $before -and (Test-SameFiles $Live)) 'both leave the program running untouched'
 }
@@ -208,6 +207,10 @@ function Test-StaleOld {
 function Test-OtherCopy {
     Check ((Invoke-Script @('-Uninstall')) -eq 0) 'uninstall before starting another copy'
     Check ($null -eq (Get-RunValue)) 'and its Run value is gone'
+    # With nothing running, so only that refusal can stop it.
+    $x86 = Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
+    & $x86 -NoProfile -ExecutionPolicy Bypass -File $Script -From $From | Write-Host
+    Check ($LASTEXITCODE -eq 1 -and -not (Test-Path -LiteralPath $Live)) 'an install from the 32-bit PowerShell exits 1 and installs nothing'
     $daemon = Join-Path $From 'auto-clicker.exe'
     Start-Process -FilePath $daemon -WorkingDirectory $env:USERPROFILE
     $until = (Get-Date).AddSeconds(10)

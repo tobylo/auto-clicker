@@ -57,7 +57,7 @@ If a key or button the program held is still waiting to be let go, because a win
 
 ## If it does not start
 
-The program writes its messages to `%LOCALAPPDATA%\auto-clicker\logs\auto-clicker.log`, and the watchdog to `auto-clicker-watchdog.log` beside it. Most reasons it cannot start are said in a message box: another copy already runs in your session, it was started as administrator or with arguments it does not take, or the watchdog is missing or could not start it. Anything else is said only in the log. When it runs but cannot click or read hotkeys, or cannot start a run yet (an earlier copy is still letting go of held keys, say), the tray's tooltip says why.
+The program writes its messages to `%LOCALAPPDATA%\auto-clicker\logs\auto-clicker.log`, and the watchdog to `auto-clicker-watchdog.log` beside it. When it cannot start, it usually says why in a message box: another copy already runs in your session, say, or it was started as administrator. If no box shows and no icon appears, the log says why. When it runs but cannot click or read hotkeys, or cannot start a run yet (an earlier copy is still letting go of held keys, say), the tray's tooltip says why.
 
 ## Uninstall
 
