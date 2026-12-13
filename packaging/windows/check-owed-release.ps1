@@ -170,7 +170,8 @@ function Invoke-Step {
 # with no result within 90 s ends the check: what it does later is unknown.
 function Invoke-Unelevated([string]$Name) {
     $script:Steps++
-    $result = Join-Path $Work "$Name-$($script:Steps).out"
+    $result = Join-Path $Work "$Name-$PID-$($script:Steps).out"
+    Remove-Item -LiteralPath $result -ErrorAction SilentlyContinue
     $task = "auto-clicker-owed-$PID-$($script:Steps)"
     $command = "$PowerShell -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Step $Name -Out `"$result`""
     & $SchTasks /create /tn $task /tr $command /sc once /st 23:59 /rl limited /it | Out-Null
@@ -237,12 +238,16 @@ function Invoke-Check {
         Check (Test-Exit $owed 1) 'the upgrade exits 1'
         Check ($owed -match 'a key release is still waiting; close the window running as administrator') 'and names the release still owed'
         Check ($owed -match 'the installed program runs again') 'and says the installed program runs again'
-        Check (@(Get-Installed 'auto-clicker').Count -eq 1 -and @(Get-Installed 'auto-clicker-watchdog').Count -eq 2) 'a daemon runs again, beside the watchdog that owes the release'
+        $daemons = @(Get-Installed 'auto-clicker').Count
+        $watchdogs = @(Get-Installed 'auto-clicker-watchdog').Count
+        Check ($daemons -eq 1 -and $watchdogs -eq 2) "a daemon runs again, beside the watchdog that owes the release ($daemons daemons, $watchdogs watchdogs, F13 down: $([OwedInput]::F13Down()), front elevated: $([OwedInput]::GetForegroundWindow() -eq $script:Elevated.Handle))"
         $script:Elevated.Close()
         $script:Elevated = $null
         $until = (Get-Date).AddSeconds(10)
         while (@(Get-Installed 'auto-clicker-watchdog').Count -gt 1 -and (Get-Date) -lt $until) { Wait-Pumping 100 }
-        Check (@(Get-Installed 'auto-clicker-watchdog').Count -eq 1 -and -not [OwedInput]::F13Down()) 'once the elevated window closed, F13 is let go and that watchdog ends within 10 s'
+        $watchdogs = @(Get-Installed 'auto-clicker-watchdog').Count
+        Check ($watchdogs -eq 1) "once the elevated window closed, the watchdog that owed the release ends within 10 s ($watchdogs left)"
+        Check (-not [OwedInput]::F13Down()) 'and F13 is up'
         Check (Test-Exit (Invoke-Unelevated 'upgrade') 0) 'then the upgrade exits 0'
         Check (Test-Exit (Invoke-Unelevated 'uninstall') 0) 'uninstall exits 0'
     } finally {

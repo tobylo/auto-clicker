@@ -185,7 +185,7 @@ function Assert-NoOtherCopy {
 function Request-Close($Process, $Deadline, [switch]$Force) {
     $arguments = "/PID $($Process.Id) /FI `"SESSION eq $Session`" /FI `"IMAGENAME eq $($Process.ProcessName).exe`""
     if ($Force) { $arguments = "/F $arguments" }
-    $closer = Start-Process -FilePath $TaskKill -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    $closer = Start-Process -FilePath $TaskKill -ArgumentList $arguments -NoNewWindow -PassThru
     if (-not $closer.WaitForExit((Get-Left $Deadline))) {
         $closer.Kill()
         throw [StepFailed]::new("taskkill did not answer within $WaitSeconds s")
@@ -507,12 +507,12 @@ function Get-RecoveryHint {
         return 'Once nothing of auto-clicker runs, run this again with -Uninstall to remove what is left.'
     }
     if (-not (Test-Path -LiteralPath $Old)) {
-        return "The old version is in $Live: run auto-clicker.exe in it."
+        return "The old version is in ${Live}: run auto-clicker.exe in it."
     }
     if (Test-Path -LiteralPath $Live) {
-        return "The old version is in $Old and the failed one in $Live: once nothing of auto-clicker runs, delete $Live, rename $Old to auto-clicker and run auto-clicker.exe in it."
+        return "The old version is in $Old and the failed one in ${Live}: once nothing of auto-clicker runs, delete $Live, rename $Old to auto-clicker and run auto-clicker.exe in it."
     }
-    return "The old version is in $Old: rename it to auto-clicker and run auto-clicker.exe in it."
+    return "The old version is in ${Old}: rename it to auto-clicker and run auto-clicker.exe in it."
 }
 
 function Undo-Install([string]$Why) {
