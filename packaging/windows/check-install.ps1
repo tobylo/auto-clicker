@@ -12,11 +12,12 @@ It installs, upgrades over the running install to a second build and back,
 forces two failed upgrades (a daemon that is not a program, and a file held
 open in the install) that must put the old install and Run value back and
 start it again, refuses an upgrade beside a leftover auto-clicker.old, one
-while another run holds the lock, one from the folder it stages in, and an
-install while another copy runs, puts back an install an earlier run left
-as auto-clicker.old, and uninstalls, removing leftovers and leaving a Run
-value that starts something else alone. It prints one line per check and
-exits with the number of checks that failed. It leaves nothing installed.
+while another run holds the lock, one from a build in the folder it stages
+in, one from the 32-bit PowerShell, and an install while another copy
+runs, puts back an install an earlier run left as auto-clicker.old, and
+uninstalls, removing leftovers and leaving a Run value that starts
+something else alone. It prints one line per check and exits with the
+number of checks that failed. It leaves nothing installed.
 #>
 [CmdletBinding()]
 param(
@@ -29,7 +30,7 @@ $ErrorActionPreference = 'Stop'
 
 $Repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $From) { $From = Join-Path $Repository 'target\release' }
-$From = [IO.Path]::GetFullPath($From)
+$From = [IO.Path]::GetFullPath($From).TrimEnd('\')
 $Script = Join-Path $PSScriptRoot 'install.ps1'
 $Live = Join-Path $env:LOCALAPPDATA 'Programs\auto-clicker'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -135,7 +136,8 @@ function Test-BadDaemon {
     $bad = Join-Path $env:TEMP "auto-clicker-check-bad-$PID"
     New-Item -ItemType Directory -Path $bad | Out-Null
     Copy-Item -Path (Join-Path $From '*.exe') -Destination $bad
-    Set-Content -LiteralPath (Join-Path $bad 'auto-clicker.exe') -Value 'not a program'
+    # Empty: the watchdog cannot start it, says so and shows its box.
+    [IO.File]::WriteAllBytes((Join-Path $bad 'auto-clicker.exe'), [byte[]]@())
     # A Run value of another kind, which the rollback must put back as it was.
     $ours = Get-RunValue
     $other = '%SystemRoot%\elsewhere.exe'
@@ -155,19 +157,27 @@ function Test-BadDaemon {
 }
 
 # Runs this script refuses, changing nothing: one while another holds the
-# install lock, and one whose build folder is one the script replaces.
+# install lock, one whose build lies in the folder it stages in, and one
+# from the 32-bit PowerShell.
 function Test-Refusals {
     $before = Get-DaemonId
-    $lock = New-Object Threading.Mutex($true, 'Local\auto-clicker-install')
+    $lockFile = Join-Path $env:LOCALAPPDATA 'Programs\auto-clicker.install-lock'
+    $lock = New-Object IO.FileStream($lockFile, 'OpenOrCreate', 'ReadWrite', 'None', 1, 'DeleteOnClose')
     try {
         Check ((Invoke-Script @()) -eq 1) 'an install while another run holds the lock exits 1'
     } finally {
-        $lock.ReleaseMutex()
         $lock.Dispose()
     }
-    Check ((Invoke-Script @('-From', "$Live.new")) -eq 1) 'an install from the folder it stages in exits 1'
-    Check ((Test-Runs) -and (Get-DaemonId) -eq $before -and (Test-SameFiles $Live)) 'and both leave the program running untouched'
-    Check (-not (Test-Leftovers)) 'no .new or .old is left'
+    $staged = Join-Path "$Live.new" 'release'
+    New-Item -ItemType Directory -Path $staged | Out-Null
+    Copy-Item -Path (Join-Path $From '*.exe') -Destination $staged
+    Check ((Invoke-Script @('-From', $staged)) -eq 1) 'an install from a build in the folder it stages in exits 1'
+    Check ((Test-Path -LiteralPath (Join-Path $staged 'auto-clicker.exe')) -and (Test-SameFiles $staged)) 'and leaves that build alone'
+    $x86 = Join-Path $env:SystemRoot 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
+    & $x86 -NoProfile -ExecutionPolicy Bypass -File $Script -From $From | Write-Host
+    Check ($LASTEXITCODE -eq 1) 'an install from the 32-bit PowerShell exits 1'
+    Remove-Item -LiteralPath "$Live.new" -Recurse -Force
+    Check ((Test-Runs) -and (Get-DaemonId) -eq $before -and (Test-SameFiles $Live)) 'both leave the program running untouched'
 }
 
 # A file held open in the install: the install cannot be renamed.

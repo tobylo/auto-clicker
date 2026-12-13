@@ -17,7 +17,9 @@ This half then brings an elevated window in front, so the daemon's release
 of F13 cannot arrive, and upgrades: install.ps1 must exit 1 naming the
 owed release. Once the elevated window has closed, an upgrade must pass.
 It uninstalls at the end and puts back any config.toml it found. It prints
-one line per check and exits with the number of checks that failed.
+one line per check and exits with the number of checks that failed. It is
+written for the throwaway test VM, run by hand: it does not guard against
+a step that outlives its 90 s, a clock that jumps, or being interrupted.
 #>
 [CmdletBinding()]
 param(
