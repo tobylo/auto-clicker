@@ -13,7 +13,7 @@
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-use auto_clicker_core::hotkeys::{Action, HotkeyEvent, Watching};
+use auto_clicker_core::hotkeys::{Action, Bindings, HotkeyEvent, Watching};
 use auto_clicker_core::input::{Key, PressState};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -21,6 +21,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GIDC_REMOVAL, WM_INPUT, WM_INPUT_DEVICE_CHANGE};
+
+use auto_clicker_core::recording::{Output, Rect};
 
 use super::*;
 use crate::desktop::{self, Front};
@@ -38,6 +40,7 @@ fn recording() -> Recording {
         id: 1,
         sink,
         rest: 0,
+        mark: Mark::default(),
     }
 }
 
@@ -79,6 +82,168 @@ fn a_mouse_event_is_heard_motion_first_then_its_buttons_then_whole_notches() {
     assert!(back == [press(Button::Extra), release(Button::Extra)]);
     // An absolute move, or none: no motion.
     assert!(recording.mouse(&mouse(0, 0, Some((0, 0)))).is_empty());
+}
+
+/// A position read at (`x`, `y`) on `screens`.
+fn read_at(x: u32, y: u32, screens: &Arc<Layout>) -> Option<Placed> {
+    Some(Placed {
+        point: Point { x, y },
+        on: Arc::clone(screens),
+        notice: 0,
+    })
+}
+
+/// The pointer read showing at (`x`, `y`) on `screens`.
+fn shown_at(x: u32, y: u32, screens: &Arc<Layout>) -> Read {
+    Read::Shown(read_at(x, y, screens).unwrap())
+}
+
+/// Where a position heard says the pointer was.
+fn at(heard: Option<Heard>) -> Option<(u32, u32)> {
+    match heard? {
+        Heard::Position { point, by, .. } => {
+            assert_eq!(by, PointerSource::Windows);
+            Some((point.x, point.y))
+        }
+        _ => panic!("not a position"),
+    }
+}
+
+fn one_screen() -> Arc<Layout> {
+    let rect = Rect {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    };
+    Arc::new(Layout::new(vec![Output::new(rect, 1000).unwrap()]).unwrap())
+}
+
+#[test]
+fn a_position_is_sent_when_it_changed_and_after_the_pointer_was_hidden() {
+    let (screens, other) = (one_screen(), one_screen());
+    let mut mark = Mark::default();
+    assert_eq!(at(mark.place(read_at(5, 6, &screens))), Some((5, 6)));
+    // Where the last one was: not again.
+    assert_eq!(at(mark.place(read_at(5, 6, &screens))), None);
+    assert_eq!(at(mark.place(read_at(7, 6, &screens))), Some((7, 6)));
+    // The same point on screens read again goes with them.
+    assert_eq!(at(mark.place(read_at(7, 6, &other))), Some((7, 6)));
+    // Hidden: none, and the next shown goes even where the last one was.
+    assert_eq!(at(mark.place(None)), None);
+    assert_eq!(at(mark.place(read_at(7, 6, &other))), Some((7, 6)));
+    // One sent by another path counts as the last.
+    mark.sent(Point { x: 1, y: 1 }, &other);
+    assert_eq!(at(mark.place(read_at(1, 1, &other))), None);
+}
+
+#[test]
+fn a_position_goes_at_the_time_of_the_event_before_its_own() {
+    let screens = one_screen();
+    let mut recording = recording();
+    let before = |placed: Option<(Heard, Option<u32>)>| placed.map(|(_, before)| before);
+    // The first: at its own event's time.
+    let first = recording.place(shown_at(1, 1, &screens), 500);
+    assert_eq!(before(first), Some(None));
+    let second = recording.place(shown_at(2, 1, &screens), 530);
+    assert_eq!(before(second), Some(Some(500)));
+    // Unchanged, so nothing sent, but its event still counts.
+    let unchanged = recording.place(shown_at(2, 1, &screens), 560);
+    assert_eq!(before(unchanged), None);
+    let last = recording.place(shown_at(3, 1, &screens), 900);
+    assert_eq!(before(last), Some(Some(560)));
+}
+
+#[test]
+fn after_input_went_unheard_a_position_goes_at_its_own_event() {
+    let screens = one_screen();
+    let mut recording = recording();
+    assert!(recording.place(shown_at(1, 1, &screens), 500).is_some());
+    recording.unheard();
+    // Sent though unchanged, at its own event's time.
+    let (_, before) = recording.place(shown_at(1, 1, &screens), 900).unwrap();
+    assert_eq!(before, None);
+}
+
+#[test]
+fn the_first_position_after_a_display_notice_goes_at_its_own_event() {
+    // So a pointer put elsewhere as the screens changed, even if they came
+    // back as they were, is not credited to the event before.
+    let screens = one_screen();
+    let after_notice = |x| {
+        let mut placed = read_at(x, 1, &screens).unwrap();
+        placed.notice = 1;
+        Read::Shown(placed)
+    };
+    let mut recording = recording();
+    assert!(recording.place(shown_at(1, 1, &screens), 500).is_some());
+    let (_, before) = recording.place(after_notice(2), 2_000).unwrap();
+    assert_eq!(before, None);
+    let (_, before) = recording.place(after_notice(3), 2_030).unwrap();
+    assert_eq!(before, Some(2_000));
+}
+
+#[test]
+fn a_fresh_recordings_first_event_with_no_position_stands_before_the_next() {
+    // A moving click whose read failed: the next position goes after it,
+    // so playback can put the pointer there before the press.
+    let screens = one_screen();
+    let mut recording = recording();
+    assert!(recording.place(Read::Unplaced, 500).is_none());
+    let (_, before) = recording.place(shown_at(4, 4, &screens), 600).unwrap();
+    assert_eq!(before, Some(500));
+    // After lost input, not so: the first shown goes at its own event.
+    recording.unheard();
+    assert!(recording.place(Read::Unplaced, 700).is_none());
+    let (_, before) = recording.place(shown_at(5, 4, &screens), 800).unwrap();
+    assert_eq!(before, None);
+}
+
+#[test]
+fn a_display_notice_before_a_fresh_recordings_first_position_breaks_the_pairing() {
+    let screens = one_screen();
+    let mut fresh = recording();
+    fresh.mark = Mark::after(0);
+    assert!(fresh.place(Read::Unplaced, 500).is_none());
+    let mut placed = read_at(4, 4, &screens).unwrap();
+    placed.notice = 1;
+    let (_, before) = fresh.place(Read::Shown(placed), 900).unwrap();
+    assert_eq!(before, None);
+}
+
+#[test]
+fn a_read_that_cannot_be_placed_keeps_the_last_position_sent() {
+    // Input from before a display notice's reading: nothing is sent, the
+    // pointer is not taken for hidden, and the next read where the last
+    // one was sends nothing again.
+    let screens = one_screen();
+    let mut recording = recording();
+    assert!(recording.place(shown_at(4, 4, &screens), 500).is_some());
+    assert!(recording.place(Read::Unplaced, 530).is_none());
+    assert!(recording.place(shown_at(4, 4, &screens), 560).is_none());
+    // The next one sent goes after the event that could not be placed.
+    let (_, before) = recording.place(shown_at(5, 4, &screens), 600).unwrap();
+    assert_eq!(before, Some(560));
+    // After a hidden pointer, one that cannot be placed mends nothing: the
+    // first shown goes at its own event.
+    assert!(recording.place(Read::Hidden, 700).is_none());
+    assert!(recording.place(Read::Unplaced, 730).is_none());
+    let (_, before) = recording.place(shown_at(6, 4, &screens), 2_000).unwrap();
+    assert_eq!(before, None);
+}
+
+#[test]
+fn the_first_position_after_the_pointer_was_hidden_goes_at_its_own_event() {
+    // So it never covers a move made while the pointer was hidden.
+    let screens = one_screen();
+    let mut recording = recording();
+    assert!(recording.place(shown_at(1, 1, &screens), 500).is_some());
+    // A move while hidden, then the pointer shows again much later.
+    assert!(recording.place(Read::Hidden, 530).is_none());
+    let (_, before) = recording.place(shown_at(1, 1, &screens), 2_000).unwrap();
+    assert_eq!(before, None);
+    let (_, before) = recording.place(shown_at(4, 1, &screens), 2_030).unwrap();
+    assert_eq!(before, Some(2_000));
 }
 
 #[test]
@@ -178,6 +343,9 @@ fn shown(got: &Got) -> String {
         Got::Heard(id, Heard::Key(input)) => format!("{id}: {input:?}"),
         Got::Heard(id, Heard::Motion { dx, dy }) => format!("{id}: motion {dx} {dy}"),
         Got::Heard(id, Heard::Wheel(notches)) => format!("{id}: wheel {notches}"),
+        Got::Heard(id, Heard::Position { point, .. }) => {
+            format!("{id}: at {} {}", point.x, point.y)
+        }
         Got::Heard(id, Heard::Held(held)) => {
             format!("{id}: held {:?}, unsure {:?}", held.down, held.unsure)
         }
@@ -370,11 +538,15 @@ struct Reading {
 
 impl Reading {
     fn start(no_hotkeys: bool, id: Option<u64>) -> Reading {
+        Reading::with(rare(), no_hotkeys, id)
+    }
+
+    fn with(bindings: Bindings, no_hotkeys: bool, id: Option<u64>) -> Reading {
         let front = Front::open(no_hotkeys).unwrap();
         bring_to_front(&front);
         let (thread, _) = started();
         let (sink, record, got) = sinks();
-        let reading = thread.remote().read_hotkeys(rare(), own(), sink).unwrap();
+        let reading = thread.remote().read_hotkeys(bindings, own(), sink).unwrap();
         // The triggers, and that Windows took the hotkeys.
         until(&got, |got| {
             matches!(got, Got::Hotkey(HotkeyEvent::Status(_)))
@@ -974,13 +1146,28 @@ fn every_key_the_program_can_send_is_heard_as_itself_in_raw_input() {
     }
     let all = arrived(&reading.got, Duration::from_millis(1000));
     let heard = keys_heard(&all);
-    let missed: Vec<&(u16, bool)> = sent.iter().filter(|key| !heard.contains(key)).collect();
-    let extra: Vec<&(u16, bool)> = heard.iter().filter(|key| !sent.contains(key)).collect();
+    // What the test sent may be shown; what else was heard (someone
+    // typing meanwhile) is only counted. Each event heard matches one
+    // event sent, once.
+    let mut unmatched = sent.clone();
+    let mut extra = 0usize;
+    for event in &heard {
+        match unmatched.iter().position(|sent| sent == event) {
+            Some(at) => {
+                unmatched.remove(at);
+            }
+            None => extra += 1,
+        }
+    }
     println!(
-        "{} keys swept; missed {missed:?}; extra {extra:?}",
+        "{} keys swept; missed {unmatched:?}; {extra} extra",
         keys.len()
     );
-    assert_eq!(heard, sent, "missed {missed:?}; extra {extra:?}");
+    assert!(
+        heard == sent,
+        "missed {unmatched:?}; {extra} extra; {}",
+        differs(&heard, &sent)
+    );
     reading.end();
 }
 
@@ -1016,4 +1203,78 @@ fn a_real_mouses_motion_is_heard_as_relative_motion() {
     assert!(moves >= 50, "only {moves} relative moves were heard");
     drop(reading);
     thread.quit_and_join(JOIN).unwrap();
+}
+
+/// A key a keyboard sends by scan code `scan`, `E0` when `extended`.
+const fn scan(scan: u8, extended: bool) -> Code {
+    Code::Scan { scan, extended }
+}
+
+/// Where `heard` first differs from `wanted`, without the keys heard.
+fn differs(heard: &[(u16, bool)], wanted: &[(u16, bool)]) -> String {
+    let first = heard
+        .iter()
+        .zip(wanted)
+        .position(|(got, want)| got != want)
+        .or((heard.len() != wanted.len()).then(|| heard.len().min(wanted.len())));
+    format!(
+        "{} keys heard, {} wanted, first different at {first:?}",
+        heard.len(),
+        wanted.len()
+    )
+}
+
+/// Sends `modifier` and `key` as [`chord`] does, letting go of both should
+/// the send fail before their releases.
+fn send_chord(modifier: Code, key: Code) {
+    let mut held = (KeyUp::new(modifier), KeyUp::new(key));
+    send(&chord(modifier, key));
+    held.1.disarm();
+    held.0.disarm();
+}
+
+/// `key` down and up, between `modifier` down and up, from another program.
+fn chord(modifier: Code, key: Code) -> [INPUT; 4] {
+    [
+        key_input(modifier, PressState::Down, By::Another),
+        key_input(key, PressState::Down, By::Another),
+        key_input(key, PressState::Up, By::Another),
+        key_input(modifier, PressState::Up, By::Another),
+    ]
+}
+
+#[test]
+#[ignore = "sends Alt+PrintScreen and Ctrl+Pause into the desktop: run in the WN01 VM through `vm run`"]
+fn alt_printscreen_and_ctrl_pause_are_heard_as_sysrq_and_pause_and_play_back_so() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let reading = Reading::start(false, Some(8));
+    let (alt, ctrl) = (scan(0x38, false), scan(0x1d, false));
+    let (sysrq, pause) = (
+        Key::from_name("sysrq").unwrap(),
+        Key::from_name("pause").unwrap(),
+    );
+    let chords = [(alt, sysrq), (ctrl, pause)];
+    // As a keyboard sends them (measured in the WN01 VM): Alt+PrintScreen
+    // as a plain 0x54, Ctrl+Pause as Break, E0 46.
+    send_chord(alt, scan(0x54, false));
+    send_chord(ctrl, scan(0x46, true));
+    // As the program sends the keys a recording of them holds.
+    for (modifier, key) in chords {
+        send_chord(modifier, code(key).unwrap());
+    }
+    let heard = keys_heard(&arrived(&reading.got, Duration::from_secs(1)));
+    let (alt, ctrl) = (key_code("leftalt"), key_code("leftctrl"));
+    let once = |modifier: u16, key: Key| {
+        [
+            (modifier, true),
+            (key.code(), true),
+            (key.code(), false),
+            (modifier, false),
+        ]
+    };
+    let wanted: Vec<(u16, bool)> = [once(alt, sysrq), once(ctrl, pause)].repeat(2).concat();
+    // Said without the keys heard: someone typing meanwhile stays out of
+    // the test's output.
+    assert!(heard == wanted, "{}", differs(&heard, &wanted));
+    reading.end();
 }

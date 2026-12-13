@@ -2,7 +2,8 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    GetSystemMetrics, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
 };
 
 use super::*;
@@ -209,18 +210,27 @@ fn a_display_change_reads_the_screens_again_and_tells_only_a_change() {
 fn the_screens_are_the_monitors_in_physical_pixels() {
     // Set once per process; a second test setting it again is refused.
     let _ = become_per_monitor_aware();
-    let layout = read().unwrap();
+    let screens = read().unwrap();
+    let layout = &screens.layout;
     let metric = |index| u32::try_from(system_metric(index)).unwrap();
     assert_eq!(
-        size(&layout),
+        size(layout),
         (metric(SM_CXVIRTUALSCREEN), metric(SM_CYVIRTUALSCREEN)),
         "{layout:?}"
+    );
+    // Counted from the virtual desktop's corner, as absolute moves are.
+    assert_eq!(
+        screens.corner,
+        (
+            system_metric(SM_XVIRTUALSCREEN),
+            system_metric(SM_YVIRTUALSCREEN)
+        )
     );
     assert_eq!(
         layout.outputs().len(),
         usize::try_from(metric(SM_CMONITORS)).unwrap()
     );
-    println!("screens: {:?}", outputs(&layout));
+    println!("screens: {:?}", outputs(layout));
 }
 
 #[allow(unsafe_code)]
@@ -251,4 +261,55 @@ fn a_new_display_mode_is_read_again_and_told() {
     changed(&received);
     assert_eq!(remote.screens().unwrap(), before);
     thread.quit_and_join(JOIN).unwrap();
+}
+
+#[test]
+fn input_posted_before_the_screens_were_read_or_in_that_tick_has_no_screens() {
+    let now = 1_000;
+    // Never moved: any input.
+    assert!(!posted_before(990, now, None));
+    assert!(posted_before(90, now, Some(100)));
+    assert!(posted_before(100, now, Some(100)));
+    assert!(!posted_before(101, now, Some(100)));
+    // The tick count wrapped since boot: its low 32 bits.
+    let now = (1_u64 << 32) + 50;
+    assert!(posted_before(u32::MAX - 5, now, Some((1 << 32) - 3)));
+    assert!(!posted_before(3, now, Some((1 << 32) - 3)));
+    // Fresh input long after the corner last moved (past half a wrap).
+    let moved = 100;
+    let now = moved + (1_u64 << 31) + 1_000;
+    let fresh = u32::try_from(now - 10).unwrap();
+    assert!(!posted_before(fresh, now, Some(moved)));
+}
+
+#[test]
+fn only_a_reading_of_other_screens_replaces_the_one_kept() {
+    let monitor = |[left, top, right, bottom]: [i32; 4]| Monitor {
+        left,
+        top,
+        right,
+        bottom,
+        dpi: 96,
+    };
+    let at = |monitors: &[[i32; 4]]| {
+        let monitors: Vec<Monitor> = monitors.iter().copied().map(monitor).collect();
+        screens_of(&monitors).unwrap()
+    };
+    let kept = at(&[[0, 0, 1920, 1080]]);
+    assert!(same_screens(Some(&at(&[[0, 0, 1920, 1080]])), Some(&kept)));
+    // Another size from the same corner.
+    assert!(!same_screens(Some(&at(&[[0, 0, 1280, 720]])), Some(&kept)));
+    // The same size from another corner: the layout alone is the same.
+    let moved = at(&[[-1920, 0, 0, 1080]]);
+    assert_eq!(moved.layout, kept.layout);
+    assert!(!same_screens(Some(&moved), Some(&kept)));
+    // Whole or not.
+    assert!(!same_screens(None, Some(&kept)));
+    assert!(!same_screens(Some(&kept), None));
+    assert!(same_screens(None, None));
+    // The one kept stays, layout and all, while a reading is the same.
+    let again = kept_reading(Some(at(&[[0, 0, 1920, 1080]])), Some(kept.clone())).unwrap();
+    assert!(Arc::ptr_eq(&again.layout, &kept.layout));
+    let other = kept_reading(Some(moved.clone()), Some(kept)).unwrap();
+    assert!(Arc::ptr_eq(&other.layout, &moved.layout));
 }

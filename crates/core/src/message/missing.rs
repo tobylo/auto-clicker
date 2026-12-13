@@ -68,6 +68,11 @@ pub enum NoPointer {
     /// could not be made in time, has no pointer, or ended or lost the
     /// pointer during the recording. The log says which (W02).
     DisplayNoPosition,
+    /// Windows refused to make the program per-monitor DPI aware, so the
+    /// pointer and the screens would be read in scaled pixels that do not
+    /// match where output puts the pointer: no position is taken. The log
+    /// says why (WN09c).
+    NotDpiAware,
 }
 
 impl fmt::Display for NoPointer {
@@ -82,6 +87,9 @@ impl fmt::Display for NoPointer {
             NoPointer::HyprlandOtherDisplay => "Hyprland's socket belongs to another display",
             NoPointer::DisplayNoPosition => {
                 "the Wayland display gave no pointer position; see the log"
+            }
+            NoPointer::NotDpiAware => {
+                "the program could not be made per-monitor DPI aware; see the log"
             }
         })
     }

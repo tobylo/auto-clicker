@@ -5,8 +5,8 @@ use super::*;
 use crate::input::AbsolutePosition;
 use crate::recording::tests::positions::screen;
 use crate::recording::tests::positions::{at, two_screens};
+use crate::recording::{Heard, KeyInput, PointerSource, Track};
 use crate::recording::{Layout, Output, Point};
-use crate::recording::{PointerSource, Track};
 
 const MOVE: Change = Change::Move { dx: 5, dy: 0 };
 
@@ -217,6 +217,105 @@ fn a_press_release_or_wheel_turn_is_played_after_the_position_covering_the_move_
             (6_000, at(10, 10)),
             (6_000, Change::Release(LEFT)),
         ]
+    );
+}
+
+/// Windows' recording heard as its message thread hands it over (WN09c):
+/// before each event, the position read in its `WM_INPUT`, which is where
+/// the events before it left the pointer, stamped right after them; each
+/// stamp at least a microsecond after the last.
+/// The first position is sent as the run starts, as for any recording.
+fn heard_on_windows(heard: &[(u64, Heard)]) -> Vec<(u64, Change)> {
+    use crate::hotkeys::{Bindings, DeviceId};
+    use crate::recording::{Ending, Recorder, RecordingSlot, Stamp};
+    let slot = RecordingSlot::new();
+    let feed = slot.feed();
+    let start = Recorder::new(Bindings::default(), Duration::ZERO, created(), None);
+    slot.start(start.with_layout(two_screens()));
+    let recording = feed.generation();
+    for (at, heard) in heard {
+        let stamp = Stamp {
+            recording,
+            time: us(*at),
+        };
+        feed.heard(DeviceId(0), stamp, heard.clone());
+    }
+    let recorder = slot.take().unwrap();
+    let recording = recorder.finish(Ending::At(ms(150))).unwrap().unwrap();
+    assert_eq!(recording.positions_from(), Some(PointerSource::Windows));
+    let motion = Motion::Positions(two_screens());
+    once(recording)
+        .steps(&motion)
+        .map(|e| (e.at, e.change))
+        .collect()
+}
+
+fn windows_at(x: u32, y: u32) -> Heard {
+    Heard::Position {
+        point: Point { x, y },
+        by: PointerSource::Windows,
+        on: std::sync::Arc::new(two_screens()),
+    }
+}
+
+#[test]
+fn on_windows_a_click_lands_where_the_moves_before_it_left_the_pointer() {
+    let moved = || Heard::Motion { dx: 10, dy: 0 };
+    let key = |pressed| Heard::Key(KeyInput::new(Button::Left.code(), pressed));
+    // A move, then a click with no motion 40 ms later: the click's own
+    // read covers the move and goes before the press.
+    let heard = [
+        (10_000, windows_at(100, 100)),
+        (10_001, moved()),
+        (10_002, windows_at(112, 100)),
+        (50_000, key(true)),
+        (50_001, key(false)),
+    ];
+    assert_eq!(
+        heard_on_windows(&heard),
+        [
+            (0, at(100, 100)),
+            (10_002, at(112, 100)),
+            (50_000, Change::Press(LEFT)),
+            (50_001, Change::Release(LEFT)),
+        ]
+    );
+    // A click that came with motion: its own read is from before the move,
+    // and the next event's, a release 100 ms later, goes before the press
+    // and covers the move.
+    let heard = [
+        (10_000, windows_at(100, 100)),
+        (20_000, moved()),
+        (20_001, key(true)),
+        (20_002, windows_at(112, 100)),
+        (120_000, key(false)),
+    ];
+    assert_eq!(
+        heard_on_windows(&heard),
+        [
+            (0, at(100, 100)),
+            (20_001, at(112, 100)),
+            (20_001, Change::Press(LEFT)),
+            (120_000, Change::Release(LEFT)),
+        ]
+    );
+}
+
+#[test]
+fn on_windows_positions_on_other_screens_are_dropped() {
+    let elsewhere = Heard::Position {
+        point: Point { x: 5, y: 5 },
+        by: PointerSource::Windows,
+        on: std::sync::Arc::new(layout(vec![output(0, 0, 1920, 1080)])),
+    };
+    let heard = [
+        (10_000, windows_at(100, 100)),
+        (20_000, elsewhere),
+        (30_000, Heard::Wheel(1)),
+    ];
+    assert_eq!(
+        heard_on_windows(&heard),
+        [(0, at(100, 100)), (30_000, Change::Wheel(1))]
     );
 }
 

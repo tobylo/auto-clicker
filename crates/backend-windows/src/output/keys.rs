@@ -22,7 +22,9 @@
 //! missing here has no key on Windows.
 
 use auto_clicker_core::input::Key;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_PAUSE;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    VK_CANCEL, VK_PAUSE, VK_SCROLL, VK_SNAPSHOT,
+};
 
 /// What Windows is sent for a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -216,6 +218,36 @@ const NUMLOCK: u16 = 69;
 /// Pause's code.
 const PAUSE: u16 = 119;
 
+/// Scroll Lock's code.
+const SCROLLLOCK: u16 = 70;
+
+/// The virtual key raw input reports for a key that has none.
+const NO_KEY: u16 = 0xff;
+
+/// What Windows reports for a key otherwise than it is sent, and the key
+/// it is: as measured in the WN01 VM (build 26300.9974) from a keyboard,
+/// Alt+PrintScreen comes as a plain 0x54 (SysRq is sent as `E0 37`), and
+/// Ctrl+Pause as Break, `E0 46` with `VK_CANCEL` (Pause is sent by
+/// `VK_PAUSE`). Neither scan code is another key's.
+/// Each comes with the virtual key Windows reports with it: a code with
+/// another virtual key (Scroll Lock sent with the extended flag) is not
+/// taken for the key; one with none (a window message's) is.
+const RECEIVED_AS: &[(Code, u16, u16)] = &[
+    (plain(0x54), VK_SNAPSHOT, 99),
+    (extended(0x46), VK_CANCEL, PAUSE),
+];
+
+/// The key Windows reports as `received` with `virtual_key` otherwise than
+/// it is sent ([`RECEIVED_AS`]), if it is one: with the virtual key Windows
+/// reports it with, or with none (0, or raw input's 0xFF).
+fn received_as(received: Code, virtual_key: u16) -> Option<u16> {
+    let known = |with: u16| virtual_key == with || virtual_key == 0 || virtual_key == NO_KEY;
+    RECEIVED_AS
+        .iter()
+        .find(|&&(as_, with, _)| as_ == received && known(with))
+        .map(|&(_, _, code)| code)
+}
+
 /// What to send Windows for `key`, or `None` for a key Windows has none for.
 pub(crate) fn code(key: Key) -> Option<Code> {
     TABLE
@@ -232,15 +264,22 @@ pub(crate) fn sendable() -> impl Iterator<Item = Key> {
 /// The key Windows reports as `scan`, `extended` and `virtual_key` (as a
 /// window message or a hook gives them), or `None` for one the table lacks.
 /// Pause is read by its virtual key, which Windows reports with scan code
-/// 0x45, NumLock's. For reading keys back: hotkeys (WN08) and recording
-/// (WN09b).
+/// 0x45, NumLock's; Alt+PrintScreen and Ctrl+Pause by what Windows reports
+/// for them ([`RECEIVED_AS`]). For reading keys back: hotkeys (WN08),
+/// recording (WN09b) and the settings window's capture (WN10).
 pub fn key(scan: u8, extended: bool, virtual_key: u16) -> Option<Key> {
+    let received = Code::Scan { scan, extended };
     let code = if virtual_key == VK_PAUSE {
         PAUSE
+    } else if virtual_key == VK_SCROLL && scan == 0x46 {
+        // Another program may send it by its virtual key with the extended
+        // flag, read as E0 46, Break's code.
+        SCROLLLOCK
     } else if scan == 0x45 {
         NUMLOCK
+    } else if let Some(code) = received_as(received, virtual_key) {
+        code
     } else {
-        let received = Code::Scan { scan, extended };
         TABLE
             .iter()
             .find(|&&(code, sent)| sent == received && !SHADOWED.contains(&code))?

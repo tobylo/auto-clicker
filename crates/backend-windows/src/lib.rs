@@ -26,6 +26,7 @@ mod message_thread;
 mod modifiers;
 mod on_screen;
 mod output;
+mod pointer;
 mod raw_input;
 mod resend;
 mod run_timer;
@@ -40,7 +41,7 @@ mod watched;
 
 pub use clock::local_time;
 pub use delivery::{Context, Delivery, foreground_takes_input};
-pub use dpi::become_per_monitor_aware;
+pub use dpi::{become_per_monitor_aware, per_monitor_aware};
 pub use elevation::is_elevated;
 pub use hotkeys::{HotkeyReading, RecordSink, Recorded, Sink};
 pub use instance::{ClaimError, Instance, claim};

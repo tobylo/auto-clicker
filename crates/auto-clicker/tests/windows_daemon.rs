@@ -598,7 +598,7 @@ fn place_of(menu: &desktop::Menu, label: &str) -> u32 {
 const LABELS: &[(&str, &str)] = &[
     ("Start clicking", "Börja klicka"),
     ("Stop clicking", "Sluta klicka"),
-    ("Record (movement only)", "Spela in (bara rörelser)"),
+    ("Record", "Spela in"),
     ("Stop recording", "Sluta spela in"),
     ("Play", "Spela upp"),
     ("Stop playing", "Sluta spela upp"),
@@ -677,9 +677,8 @@ fn every_tray_item_sends_what_it_sends_on_linux() {
         lines,
         [
             line("Start clicking", false),
-            // No positions until WN09c reads the pointer: as on Linux, it
-            // says so.
-            line("Record (movement only)", false),
+            // Positions are read (WN09c): a plain Record.
+            line("Record", false),
             line("Play", false),
             line("Settings", false),
             line("", true),
@@ -702,7 +701,7 @@ fn every_tray_item_sends_what_it_sends_on_linux() {
     wait_for("F13 released", || (!desktop::is_down(VK_F13)).then_some(()));
     popup_once(pid, icon, idle);
     // Record, then Stop recording.
-    choose(icon, None, label("Record (movement only)"));
+    choose(icon, None, label("Record"));
     popup_once(pid, icon, |text| titled(text, "record", "spelar in"));
     choose(icon, None, label("Stop recording"));
     popup_once(pid, icon, |text| !titled(text, "record", "spelar in"));

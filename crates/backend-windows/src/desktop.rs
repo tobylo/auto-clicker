@@ -180,6 +180,34 @@ pub fn move_pointer(to: Point) -> io::Result<()> {
     Ok(())
 }
 
+/// Moves the pointer by `by` counts (x right, y down), as a mouse does:
+/// relative motion, which Windows' pointer speed turns into pixels.
+pub fn move_by(by: Point) -> io::Result<()> {
+    send(&relative(by, MOUSEEVENTF_MOVE))
+}
+
+/// A left click whose press comes with a move by `by` counts in the same
+/// event, as a mouse sends it when it moves while it clicks.
+pub fn click_moving(by: Point) -> io::Result<()> {
+    let press = relative(by, MOUSEEVENTF_MOVE | MOUSEEVENTF_LEFTDOWN);
+    let release = relative(Point { x: 0, y: 0 }, MOUSEEVENTF_LEFTUP);
+    send_press_and_release(&press, &release)
+}
+
+fn relative(by: Point, flags: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: by.x,
+                dy: by.y,
+                dwFlags: flags,
+                ..MOUSEINPUT::default()
+            },
+        },
+    }
+}
+
 /// Which button a click uses.
 #[derive(Clone, Copy, Debug)]
 pub enum Button {
@@ -198,8 +226,9 @@ pub fn click(at: Point, button: Button) -> io::Result<()> {
     // SAFETY: no arguments but a constant.
     unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     move_pointer(at)?;
-    send_mouse(at, MOUSEEVENTF_ABSOLUTE | down)?;
-    send_mouse(at, MOUSEEVENTF_ABSOLUTE | up)
+    let press = mouse_input(at, MOUSEEVENTF_ABSOLUTE | down);
+    let release = mouse_input(at, MOUSEEVENTF_ABSOLUTE | up);
+    send_press_and_release(&press, &release)
 }
 
 /// Sends the key with set-1 scan code `scan` (`extended` for an `E0` key)
@@ -646,12 +675,17 @@ fn succeeded(status: ExitStatus, script: &str, stderr: &str) -> io::Result<()> {
     Err(io::Error::other(format!("{script}: {status}: {stderr}")))
 }
 
-#[allow(unsafe_code)]
 fn send_mouse(at: Point, flags: u32) -> io::Result<()> {
+    send(&mouse_input(at, flags))
+}
+
+/// An absolute mouse event at `at` on the primary screen.
+#[allow(unsafe_code)]
+fn mouse_input(at: Point, flags: u32) -> INPUT {
     // SAFETY: the metrics' indices alone.
     let (width, height) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     let normal = |at: i32, size: i32| at * 65535 / (size - 1).max(1);
-    let input = INPUT {
+    INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
             mi: MOUSEINPUT {
@@ -661,8 +695,31 @@ fn send_mouse(at: Point, flags: u32) -> io::Result<()> {
                 ..MOUSEINPUT::default()
             },
         },
-    };
-    send(&input)
+    }
+}
+
+/// Sends `press` and `release` in one go; when Windows takes the press
+/// alone (the desktop switched between them), the release is sent again
+/// until it goes, for up to ten minutes, the device tests' own deadline,
+/// before this returns, so the button the press put down does not stay
+/// down when the test fails and its process ends.
+#[allow(unsafe_code)]
+fn send_press_and_release(press: &INPUT, release: &INPUT) -> io::Result<()> {
+    let both = [*press, *release];
+    // SAFETY: two fully set `INPUT`s of their own size.
+    let sent = unsafe { SendInput(2, both.as_ptr(), size_of::<INPUT>() as i32) };
+    match sent {
+        2 => Ok(()),
+        1 => {
+            let failed = io::Error::last_os_error();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
+            while send(release).is_err() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Err(failed)
+        }
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 fn send_key(key: VIRTUAL_KEY, flags: u32) -> io::Result<()> {

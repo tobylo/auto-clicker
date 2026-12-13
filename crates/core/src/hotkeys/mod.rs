@@ -164,6 +164,10 @@ pub enum NotRegistered {
     Taken,
     /// Any other refusal; the system's words.
     Failed(Quoted),
+    /// Its key shares a virtual key with another key on Windows, which
+    /// fires the hotkey from either and does not say which: the program
+    /// does not register it (WN09c).
+    SharesKey,
 }
 
 impl fmt::Display for Unregistered {
@@ -179,6 +183,11 @@ impl fmt::Display for Unregistered {
                     "hotkey {hotkey} does not work: Windows refused it: {why}"
                 )
             }
+            NotRegistered::SharesKey => write!(
+                f,
+                "hotkey {hotkey} does not work: its key shares a virtual key with another key on \
+                 Windows"
+            ),
         }
     }
 }

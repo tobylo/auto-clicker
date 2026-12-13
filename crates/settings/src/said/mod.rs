@@ -92,6 +92,7 @@ impl Said<'_> {
             NoPointer::HyprlandUnreadable => t.invoke_no_pointer_hyprland_unreadable(),
             NoPointer::HyprlandOtherDisplay => t.invoke_no_pointer_hyprland_other_display(),
             NoPointer::DisplayNoPosition => t.invoke_no_pointer_display_no_position(),
+            NoPointer::NotDpiAware => t.invoke_no_pointer_not_dpi_aware(),
         }
     }
 
@@ -165,6 +166,7 @@ impl Said<'_> {
         match &refused.why {
             NotRegistered::Taken => self.texts.invoke_hotkey_taken(hotkey),
             NotRegistered::Failed(why) => self.texts.invoke_hotkey_refused(hotkey, s(why)),
+            NotRegistered::SharesKey => self.texts.invoke_hotkey_shares_key(hotkey),
         }
     }
 

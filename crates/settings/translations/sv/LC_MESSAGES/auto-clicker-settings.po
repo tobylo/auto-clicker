@@ -514,6 +514,9 @@ msgstr "Hyprlands socket hör till en annan Wayland-display"
 msgid "the Wayland display gave no pointer position; see the log"
 msgstr "Wayland-displayen gav ingen pekarposition; se loggen"
 
+msgid "the program could not be made per-monitor DPI aware; see the log"
+msgstr "programmet kunde inte göras DPI-medvetet per skärm; se loggen"
+
 msgid "The on-screen display cannot show: {}"
 msgstr "Skärmvisningen kan inte visas: {}"
 
@@ -740,3 +743,6 @@ msgstr "snabbtangenten {} fungerar inte: ett annat program använder den"
 
 msgid "hotkey {} does not work: Windows refused it: {}"
 msgstr "snabbtangenten {} fungerar inte: Windows nekade den: {}"
+
+msgid "hotkey {} does not work: its key shares a virtual key with another key on Windows"
+msgstr "snabbtangenten {} fungerar inte: dess tangent delar virtuell tangent med en annan tangent i Windows"
