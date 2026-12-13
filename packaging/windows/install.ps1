@@ -239,9 +239,9 @@ function Get-LogLinesSince([string]$Log, [long]$Before) {
     return @($text -split "`r?`n" | Where-Object { $_ })
 }
 
-# The watchdog's last lines, oldest first; $null when they cannot be read.
+# The watchdog's last lines, oldest first; $null when they cannot be
+# read, a log that is not there included.
 function Get-WatchdogLines {
-    if (-not (Test-Path -LiteralPath $WatchdogLog)) { return ,@() }
     try {
         return ,@(Get-Content -LiteralPath $WatchdogLog -Tail 50 -ErrorAction Stop)
     } catch {

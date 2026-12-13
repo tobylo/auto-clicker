@@ -13,7 +13,7 @@ forces two failed upgrades (a daemon that is not a program, and a file held
 open in the install) that must put the old install and Run value back and
 start it again, refuses an upgrade beside a leftover auto-clicker.old, one
 while another run holds the lock, one from a build in the folder it stages
-in, one from the 32-bit PowerShell, and an install while another copy
+in, an install from the 32-bit PowerShell, and one while another copy
 runs, puts back an install an earlier run left as auto-clicker.old, and
 uninstalls, removing leftovers and leaving a Run value that starts
 something else alone. It prints one line per check and exits with the
