@@ -8,13 +8,15 @@ nothing of auto-clicker installed or running in the session:
 
     scripts/windows-vm/vm run --timeout 600 --workdir C:\work\<tree> -- powershell -NoProfile -ExecutionPolicy Bypass -File packaging\windows\check-install.ps1
 
-It installs, upgrades over the running install, forces two failed upgrades
-(a daemon that is not a program, and a file held open in the install) that
-must put the old install back and start it again, refuses an upgrade beside
-a leftover auto-clicker.old, refuses an install while another copy runs,
-puts back an install an earlier run left as auto-clicker.old, and
-uninstalls, leaving a Run value that starts something else alone. It prints one line per check and exits
-with the number of checks that failed. It leaves nothing installed.
+It installs, upgrades over the running install to a second build and back,
+forces two failed upgrades (a daemon that is not a program, and a file held
+open in the install) that must put the old install and Run value back and
+start it again, refuses an upgrade beside a leftover auto-clicker.old, one
+while another run holds the lock, one from the folder it stages in, and an
+install while another copy runs, puts back an install an earlier run left
+as auto-clicker.old, and uninstalls, removing leftovers and leaving a Run
+value that starts something else alone. It prints one line per check and
+exits with the number of checks that failed. It leaves nothing installed.
 #>
 [CmdletBinding()]
 param(
@@ -27,6 +29,7 @@ $ErrorActionPreference = 'Stop'
 
 $Repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $From) { $From = Join-Path $Repository 'target\release' }
+$From = [IO.Path]::GetFullPath($From)
 $Script = Join-Path $PSScriptRoot 'install.ps1'
 $Live = Join-Path $env:LOCALAPPDATA 'Programs\auto-clicker'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -43,9 +46,10 @@ function Check([bool]$Passed, [string]$What) {
     }
 }
 
-# Runs install.ps1 with $Arguments in a PowerShell of its own, and gives
-# its exit code.
+# Runs install.ps1 with $Arguments in a PowerShell of its own, from the
+# build under check unless $Arguments name another, and gives its exit code.
 function Invoke-Script([string[]]$Arguments) {
+    if ($Arguments -notcontains '-From' -and $Arguments -notcontains '-Uninstall') { $Arguments += @('-From', $From) }
     Write-Host "> install.ps1 $Arguments"
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Script @Arguments | Write-Host
     return $LASTEXITCODE
@@ -67,9 +71,11 @@ function Test-Leftovers {
     return (Test-Path -LiteralPath "$Live.new") -or (Test-Path -LiteralPath "$Live.old")
 }
 
-function Test-SameFiles([string]$Folder) {
+# Whether $Folder holds the programs of $Build (the build under check by
+# default).
+function Test-SameFiles([string]$Folder, [string]$Build = $From) {
     foreach ($name in 'auto-clicker.exe', 'auto-clicker-watchdog.exe', 'auto-clicker-settings.exe') {
-        $a = Get-FileHash -LiteralPath (Join-Path $From $name)
+        $a = Get-FileHash -LiteralPath (Join-Path $Build $name)
         $b = Get-FileHash -LiteralPath (Join-Path $Folder $name)
         if ($a.Hash -ne $b.Hash) { return $false }
     }
@@ -97,28 +103,71 @@ function Test-Fresh {
     Check (Test-Runs) 'the watchdog and the daemon run from the install'
 }
 
+# A second build that differs from the first: its settings program carries
+# a byte more at its end, which Windows ignores.
+function New-SecondBuild {
+    $second = Join-Path $env:TEMP "auto-clicker-check-second-$PID"
+    New-Item -ItemType Directory -Path $second | Out-Null
+    Copy-Item -Path (Join-Path $From '*.exe') -Destination $second
+    $stream = [IO.File]::Open((Join-Path $second 'auto-clicker-settings.exe'), 'Append')
+    try { $stream.WriteByte(0) } finally { $stream.Dispose() }
+    return $second
+}
+
 function Test-Upgrade {
-    $before = Get-DaemonId
-    Check ((Invoke-Script @()) -eq 0) 'an upgrade over the running install exits 0'
-    Check (-not (Get-Process -Id $before -ErrorAction SilentlyContinue)) 'the old daemon quit'
-    Check ((Test-Runs) -and (Get-DaemonId) -ne $before) 'a new daemon runs from the install'
-    Check (-not (Test-Leftovers)) 'no .new or .old is left'
+    $second = New-SecondBuild
+    try {
+        $before = Get-DaemonId
+        Check ((Invoke-Script @('-From', $second)) -eq 0) 'an upgrade over the running install exits 0'
+        Check (-not (Get-Process -Id $before -ErrorAction SilentlyContinue)) 'the old daemon quit'
+        Check ((Test-Runs) -and (Get-DaemonId) -ne $before) 'a new daemon runs from the install'
+        Check (Test-SameFiles $Live $second) 'the install holds the new build'
+        Check (-not (Test-Leftovers)) 'no .new or .old is left'
+        Check ((Invoke-Script @()) -eq 0) 'an upgrade back to the first build exits 0'
+        Check ((Test-Runs) -and (Test-SameFiles $Live)) 'and runs it'
+    } finally {
+        Remove-Item -LiteralPath $second -Recurse -Force
+    }
 }
 
 # A build whose daemon is not a program: the new watchdog cannot start it.
 function Test-BadDaemon {
-    $bad = Join-Path $env:TEMP 'auto-clicker-check-bad'
-    if (Test-Path -LiteralPath $bad) { Remove-Item -LiteralPath $bad -Recurse -Force }
+    $bad = Join-Path $env:TEMP "auto-clicker-check-bad-$PID"
     New-Item -ItemType Directory -Path $bad | Out-Null
     Copy-Item -Path (Join-Path $From '*.exe') -Destination $bad
     Set-Content -LiteralPath (Join-Path $bad 'auto-clicker.exe') -Value 'not a program'
+    # A Run value of another kind, which the rollback must put back as it was.
+    $ours = Get-RunValue
+    $other = '%SystemRoot%\elsewhere.exe'
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Windows\CurrentVersion\Run')
+    $key.SetValue('auto-clicker', $other, 'ExpandString')
     $before = Get-DaemonId
     Check ((Invoke-Script @('-From', $bad)) -eq 1) 'an upgrade whose daemon cannot start exits 1'
     Check ((Test-Runs) -and (Get-DaemonId) -ne $before) 'the old program runs again'
     Check (Test-SameFiles $Live) 'the install is the old build again'
     Check (-not (Test-Leftovers)) 'no .new or .old is left'
-    Check ((Get-RunValue) -ne $null) 'the Run value is kept'
+    $kind = $key.GetValueKind('auto-clicker')
+    $data = $key.GetValue('auto-clicker', $null, 'DoNotExpandEnvironmentNames')
+    Check ($kind -eq 'ExpandString' -and $data -eq $other) "the Run value is back as it was ($kind $data)"
+    $key.SetValue('auto-clicker', $ours, 'String')
+    $key.Dispose()
     Remove-Item -LiteralPath $bad -Recurse -Force
+}
+
+# Runs this script refuses, changing nothing: one while another holds the
+# install lock, and one whose build folder is one the script replaces.
+function Test-Refusals {
+    $before = Get-DaemonId
+    $lock = New-Object Threading.Mutex($true, 'Local\auto-clicker-install')
+    try {
+        Check ((Invoke-Script @()) -eq 1) 'an install while another run holds the lock exits 1'
+    } finally {
+        $lock.ReleaseMutex()
+        $lock.Dispose()
+    }
+    Check ((Invoke-Script @('-From', "$Live.new")) -eq 1) 'an install from the folder it stages in exits 1'
+    Check ((Test-Runs) -and (Get-DaemonId) -eq $before -and (Test-SameFiles $Live)) 'and both leave the program running untouched'
+    Check (-not (Test-Leftovers)) 'no .new or .old is left'
 }
 
 # A file held open in the install: the install cannot be renamed.
@@ -140,7 +189,7 @@ function Test-StaleOld {
     New-Item -ItemType Directory -Path "$Live.old" | Out-Null
     $before = Get-DaemonId
     Check ((Invoke-Script @()) -eq 1) 'an upgrade beside a leftover .old exits 1'
-    Check ((Get-DaemonId) -eq $before) 'and leaves the program running untouched'
+    Check ((Test-Runs) -and (Get-DaemonId) -eq $before) 'and leaves the program running untouched'
     Check (Test-SameFiles $Live) 'and the install untouched'
     Remove-Item -LiteralPath "$Live.old" -Recurse -Force
 }
@@ -170,9 +219,11 @@ function Test-LeftAsOld {
     Check (-not (Test-Leftovers)) 'no .new or .old is left'
 }
 
-# Uninstall, with the Run value starting something else by then.
+# Uninstall, with the Run value starting something else by then and a
+# .new and .old an earlier run might have left.
 function Test-Uninstall {
     Set-ItemProperty -LiteralPath $RunKey -Name 'auto-clicker' -Value $Foreign
+    New-Item -ItemType Directory -Path "$Live.new", "$Live.old" | Out-Null
     Check ((Invoke-Script @('-Uninstall')) -eq 0) 'uninstall exits 0'
     Check (-not (Test-Path -LiteralPath $Live)) 'the folder is gone'
     Check (-not (Test-Leftovers)) 'no .new or .old is left'
@@ -191,6 +242,7 @@ Test-Upgrade
 Test-BadDaemon
 Test-HeldFile
 Test-StaleOld
+Test-Refusals
 Test-OtherCopy
 Test-LeftAsOld
 Test-Uninstall

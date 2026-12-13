@@ -2,7 +2,7 @@
 
 These steps are for Windows 11 on an x64 PC. As on Linux, the computer builds the program itself from this repository, and the install script copies what it built: nothing is downloaded but the build tools and the Rust libraries the program uses, from crates.io, at the exact versions in `Cargo.lock`. The program opens no network connection. Each command is one line; paste it into PowerShell (Terminal in the Start menu) as your own user, not as administrator.
 
-The rest of the guide holds on Windows too, with the files under other folders (see [Files](#files)); what differs is under [What is different on Windows](#what-is-different-on-windows).
+The rest of the guide holds on Windows too, with the files under other folders (see [Files](#files)), except where it names something of Linux's (layer-shell, the session bus, `/dev/uinput`); what differs is under [What is different on Windows](#what-is-different-on-windows).
 
 ## Once per computer
 
@@ -33,7 +33,7 @@ To stop it starting at login without uninstalling, turn off "auto-clicker-watchd
 
 The program is not signed. SmartScreen asks about programs that came from a download, and one you built yourself does not: in the test VM, the programs built and installed this way started without a prompt. If Windows does show "Windows protected your PC", choose **More info**, then **Run anyway**. Smart App Control (Windows Security, App and browser control), when it is on, can block programs that are not signed, and Windows offers no way to allow a single program past it.
 
-Microsoft Defender may report the program, since it presses keys and clicks for you as some unwanted programs do. If it does, open Windows Security, Virus and threat protection, Protection history, check that the file it names is one in `%LOCALAPPDATA%\Programs\auto-clicker` or in `target\release` of your copy of the repository, and choose **Allow on device**. Then run the install command again.
+Microsoft Defender may report the program, since it presses keys and clicks for you as some unwanted programs do. If it does, open Windows Security, Virus and threat protection, Protection history, check that the file it names is one of the three programs, in `%LOCALAPPDATA%\Programs\auto-clicker` or in `target\release` of your copy of the repository, and that the report came as you built or installed it; only then choose **Allow on device**. Allow nothing else it reports. Then run the install command again.
 
 ## Updating
 
@@ -44,18 +44,20 @@ The program does not update itself. To install a newer version:
 2. Read what they change, all of it in one diff:
    `git diff HEAD origin/main`
    The program presses keys and reads keyboards: don't go on past a change you don't trust.
-3. Bring them in and build:
-   `git merge --ff-only origin/main; cargo build --locked --release`
-4. Install it over the running one:
+3. Bring them in:
+   `git merge --ff-only origin/main`
+4. If that succeeded, build:
+   `cargo build --locked --release`
+5. If that succeeded, install it over the running one:
    `powershell -ExecutionPolicy Bypass -File $HOME\auto-clicker\packaging\windows\install.ps1`
 
-The script asks the running program to quit, as **Quit** does, and waits up to 10 seconds for it, the watchdog and the settings window to end; quitting closes the settings window, unsaved changes included. It copies the new programs to `auto-clicker.new` beside the installed folder, renames the installed folder to `auto-clicker.old` and the new one into its place, starts the new one, and then deletes `auto-clicker.old`. It counts the new version as started only once it has said it runs. If any step fails, it puts the old folder back, starts the old program again, says what failed and exits with 1; if even that fails, it says where the old program is and what to do, and exits with 2. If the program does not quit within the 10 seconds (its tray menu left open, say), the script changes nothing and says so.
+The script asks the running program to quit, as **Quit** does, and waits up to 10 seconds for it, the watchdog and the settings window to end; quitting closes the settings window, unsaved changes included. It copies the new programs to `auto-clicker.new` beside the installed folder, renames the installed folder to `auto-clicker.old` and the new one into its place, starts the new one, and then deletes `auto-clicker.old`. It counts the new version as started only once it has said it runs. Only one run of the script goes at a time. If any step fails, it puts the old folder back, starts the old program again, says what failed and exits with 1; if even that fails, it says where the old program is and what to do, and exits with 2. If the program does not quit within the 10 seconds (its tray menu left open, say), the script changes nothing and says so. If only the last step fails, the new version runs and the script warns that `auto-clicker.old` is left: delete it before the next update, which otherwise stops and names it.
 
 If a key or button the program held is still waiting to be let go, because a window running as administrator is in front (see [Programs running as administrator](#programs-running-as-administrator)), the watchdog stays until it can let it go, and the script stops with "a key release is still waiting; close the window running as administrator", changes nothing, and starts the installed program again (which starts nothing until the release is delivered). Close that window or switch away from it, then run the script again.
 
 ## If it does not start
 
-The program writes its messages to `%LOCALAPPDATA%\auto-clicker\logs\auto-clicker.log`, and the watchdog to `auto-clicker-watchdog.log` beside it. When the program cannot start, it says why in a message box: another copy already runs in your session, or it was started as administrator. When it runs but cannot click or read hotkeys, or cannot start a run yet (an earlier copy is still letting go of held keys, say), the tray's tooltip says why.
+The program writes its messages to `%LOCALAPPDATA%\auto-clicker\logs\auto-clicker.log`, and the watchdog to `auto-clicker-watchdog.log` beside it. When another copy already runs in your session, or it was started as administrator, it says so in a message box; other failures at start are only in the log. When it runs but cannot click or read hotkeys, or cannot start a run yet (an earlier copy is still letting go of held keys, say), the tray's tooltip says why.
 
 ## Uninstall
 
@@ -92,11 +94,16 @@ The hotkeys work as on Linux, with the same defaults, and the settings window ch
 
 Windows does not let a program reach a window that runs as administrator unless it runs as administrator too, and this program refuses to: it would then read its settings, recordings and its own files, which any of your programs can change, with an administrator's rights. So it cannot click into a game that runs as administrator, and Windows does not say when it drops what the program sends there.
 
-- **A start into such a window is refused.** A hotkey with such a window in front starts nothing, and the tooltip says "Auto Clicker can't click into a program running as administrator". A game whose anti-cheat hides how it runs from other programs is treated the same way, so its hotkey starts are refused too; start from the tray and switch to the game during the countdown.
+- **A start into such a window is refused.** The clicking and playback hotkeys, with such a window in front, start nothing, and the tooltip says "Auto Clicker can't click into a program running as administrator". A game whose anti-cheat hides how it runs from other programs is treated the same way, so its hotkey starts are refused too; start from the tray and switch to the game during the countdown. The recording hotkey is not refused: a recording only reads, and starts as usual.
 - **A release Windows drops is sent again.** When a run lets go of a key or button while such a window is in front (or the screen is locked, or the session is switched away), the release may not arrive. The program keeps it and sends it again as soon as it can: when another window comes in front, the screen unlocks or the session returns. It then lands in whatever window is in front at that moment, which may not be the game that got the press.
 - **It tries five more times, then waits.** If a release is refused while nothing changes, the program tries again five times over about three seconds (100 ms after the refusal, then each wait twice the last). A program that blocks input through all five and then lets it through, with the same window in front, leaves the release waiting until the next change of window, desktop or session.
 - **A button let go over a window running as administrator** may not arrive when that window is not the one in front: the program can only tell whether the window in front would take it.
 - **Games whose anti-cheat ignores injected input** ignore this program's clicks and keys too, whatever they run as. The program never installs a driver to get past that.
+
+### The program itself
+
+- The countdown and the badges show in windows of the program's own, on every screen, so no layer-shell is needed; the settings and switches are those of [Using it](using.md).
+- Exit statuses: 0 after Quit; 3 when another copy already runs in the session; 4 when started as administrator; 5 when started with arguments it does not take, or when it could not start its watchdog; 6 when its watchdog ended; 1 for any other failure. The watchdog ends with the status the program ended with, or 1 when it could not start it.
 
 ### Recordings and the stop
 

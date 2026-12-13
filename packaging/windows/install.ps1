@@ -18,12 +18,12 @@ Quit does) and waits up to 10 s for the daemon, its watchdog and the
 settings window to end. The new files go to auto-clicker.new beside the
 install; the install becomes auto-clicker.old, the new folder takes its
 place, the new watchdog is started and checked, and only then is
-auto-clicker.old deleted. Any failure puts the old folder back and starts
-the old program again.
+auto-clicker.old deleted. Any failure puts the old folder and the old Run
+value back and starts the old program again.
 
-Exit codes: 0 done; 1 failed, with the install as it was (the message says
-whether the program still runs); 2 failed and could not put the old
-install back: the message says where it is and what to do.
+Exit codes: 0 done; 1 failed, and the message says what, if anything, was
+changed and whether the program runs; 2 an install failed and putting the
+old one back failed too: the message says what is left where.
 #>
 [CmdletBinding()]
 param(
@@ -47,6 +47,7 @@ $Settings = 'auto-clicker-settings'
 $Programs = @($Daemon, $Watchdog, $Settings)
 $Repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $From) { $From = Join-Path $Repository 'target\release' }
+$From = [IO.Path]::GetFullPath($From)
 $Licences = @(
     'LICENSE-MIT',
     'LICENSE-APACHE',
@@ -55,10 +56,14 @@ $Licences = @(
 $Live = Join-Path $env:LOCALAPPDATA 'Programs\auto-clicker'
 $New = "$Live.new"
 $Old = "$Live.old"
-$RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
 $RunName = 'auto-clicker'
 $RunValue = '"{0}"' -f (Join-Path $Live "$Watchdog.exe")
+$Ours = [pscustomobject]@{ Kind = [Microsoft.Win32.RegistryValueKind]::String; Data = $RunValue }
 $Logs = Join-Path $env:LOCALAPPDATA 'auto-clicker\logs'
+$DaemonLog = Join-Path $Logs 'auto-clicker.log'
+$WatchdogLog = Join-Path $Logs 'auto-clicker-watchdog.log'
+$TaskKill = Join-Path $env:SystemRoot 'System32\taskkill.exe'
 $WaitSeconds = 10
 $Session = (Get-Process -Id $PID).SessionId
 
@@ -66,10 +71,16 @@ $Session = (Get-Process -Id $PID).SessionId
 $script:WasRunning = $false
 $script:HadInstall = $false
 $script:PreviousRun = $null
-# The watchdog this script last started, and whether a daemon from the
-# install folder was seen while it started.
+$script:RunChanged = $false
+# Whether this run asked a running daemon to quit and it did.
+$script:ClosedDaemon = $false
+# The watchdog this script last started, where its log stood then, and
+# whether a daemon from the install folder was seen since.
 $script:Started = $null
+$script:WatchdogFrom = 0
 $script:SawDaemon = $false
+# Held until the script ends: one run at a time in the session.
+$script:Lock = $null
 
 # A step that failed, with what to tell the user.
 class StepFailed : Exception {
@@ -85,12 +96,45 @@ function Stop-Script([int]$Code, [string]$Text) {
     exit $Code
 }
 
-function Assert-NotElevated {
+function Assert-Runnable {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]$identity
     if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         Stop-Script 1 'run this from a PowerShell that is not running as administrator: the program refuses to run elevated'
     }
+    # A 32-bit PowerShell cannot read where the 64-bit programs run from.
+    if (-not [Environment]::Is64BitProcess) {
+        Stop-Script 1 'run this from the 64-bit PowerShell (the one in the Start menu), not the x86 one'
+    }
+}
+
+# Takes the session's install lock; another run of this script holds it.
+function Lock-Install {
+    $script:Lock = New-Object Threading.Mutex($false, 'Local\auto-clicker-install')
+    $taken = $false
+    try {
+        $taken = $script:Lock.WaitOne(0)
+    } catch [Threading.AbandonedMutexException] {
+        # A run that was ended left it: it is ours now.
+        $taken = $true
+    }
+    if (-not $taken) {
+        Stop-Script 1 'another run of this script is under way in this session; let it finish first. Nothing was changed.'
+    }
+}
+
+# --- Deadlines, measured on a clock the wall clock's changes do not move --
+
+function New-Deadline([int]$Seconds) {
+    return [pscustomobject]@{
+        Clock = [Diagnostics.Stopwatch]::StartNew()
+        Limit = [TimeSpan]::FromSeconds($Seconds)
+    }
+}
+
+# Milliseconds left before $Deadline, never below 0.
+function Get-Left($Deadline) {
+    return [int][Math]::Max(0, ($Deadline.Limit - $Deadline.Clock.Elapsed).TotalMilliseconds)
 }
 
 # --- Processes ------------------------------------------------------------
@@ -102,7 +146,7 @@ function Get-Folder($Process) {
 }
 
 function Test-SameFolder([string]$A, [string]$B) {
-    return [string]::Equals($A, $B, [StringComparison]::OrdinalIgnoreCase)
+    return [string]::Equals($A.TrimEnd('\'), $B.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
 }
 
 # This session's processes of the three programs, wherever they run from.
@@ -118,81 +162,126 @@ function Get-Installed([string]$Name) {
     return @($mine)
 }
 
+# This session's processes of the programs run from anywhere else.
+function Get-OtherCopies {
+    return @(Get-SessionPrograms | Where-Object { -not (Test-SameFolder (Get-Folder $_) $Live) })
+}
+
+function Get-Description($Process) {
+    $where = Get-Folder $Process
+    if (-not $where) { $where = 'a folder Windows does not name' }
+    return "$($Process.ProcessName) (process $($Process.Id)) runs from $where"
+}
+
 function Assert-NoOtherCopy {
-    $others = Get-SessionPrograms | Where-Object { -not (Test-SameFolder (Get-Folder $_) $Live) }
-    foreach ($other in $others) {
-        $where = Get-Folder $other
-        if (-not $where) { $where = 'a folder Windows does not name' }
-        Stop-Script 1 "$($other.ProcessName) (process $($other.Id)) runs from $where in this session; quit it first. Nothing was changed."
+    foreach ($other in Get-OtherCopies) {
+        Stop-Script 1 "$(Get-Description $other) in this session; quit it first. Nothing was changed."
     }
 }
 
-# Asks a process to close its windows (WM_CLOSE), within this session only.
+# Asks a process to close its windows (WM_CLOSE), or with -Force ends it,
+# in this session and only while its process id still names that program.
 # Whether it ended is judged by waiting on it, not by taskkill's answer.
-function Request-Close($Process) {
-    & taskkill.exe /PID $Process.Id /FI "SESSION eq $Session" | Out-Null
-}
-
-function Wait-Exit($Processes, [datetime]$Until) {
-    foreach ($process in $Processes) {
-        $left = [int][Math]::Max(0, ($Until - (Get-Date)).TotalMilliseconds)
-        [void]$process.WaitForExit($left)
+function Request-Close($Process, $Deadline, [switch]$Force) {
+    $arguments = "/PID $($Process.Id) /FI `"SESSION eq $Session`" /FI `"IMAGENAME eq $($Process.ProcessName).exe`""
+    if ($Force) { $arguments = "/F $arguments" }
+    $closer = Start-Process -FilePath $TaskKill -ArgumentList $arguments -WindowStyle Hidden -PassThru
+    if (-not $closer.WaitForExit((Get-Left $Deadline))) {
+        $closer.Kill()
+        throw [StepFailed]::new("taskkill did not answer within $WaitSeconds s")
     }
-    return @($Processes | Where-Object { $null -ne $_ -and -not $_.HasExited })
 }
 
-# --- Stopping the installed program ---------------------------------------
+# Waits for each of $Processes until $Deadline; gives those still running.
+function Wait-Exit($Processes, $Deadline) {
+    $waited = @($Processes | Where-Object { $null -ne $_ })
+    foreach ($process in $waited) {
+        [void]$process.WaitForExit((Get-Left $Deadline))
+    }
+    return @($waited | Where-Object { -not $_.HasExited })
+}
+
+# --- Logs -----------------------------------------------------------------
+
+function Open-Log([string]$Log) {
+    return [IO.File]::Open($Log, 'Open', 'Read', 'ReadWrite, Delete')
+}
+
+# A log's length, read from an open handle: the folder's entry can lag
+# behind a file another process writes.
+function Get-LogLength([string]$Log) {
+    if (-not (Test-Path -LiteralPath $Log)) { return 0 }
+    $stream = Open-Log $Log
+    try { return $stream.Length } finally { $stream.Dispose() }
+}
+
+# What a log gained since it held $Before bytes, as lines.
+function Get-LogLinesSince([string]$Log, [long]$Before) {
+    if (-not (Test-Path -LiteralPath $Log)) { return @() }
+    $stream = Open-Log $Log
+    try {
+        # A smaller file is a new one: the old one was rotated.
+        if ($stream.Length -ge $Before) { [void]$stream.Seek($Before, 'Begin') }
+        $text = (New-Object IO.StreamReader($stream)).ReadToEnd()
+    } finally {
+        $stream.Dispose()
+    }
+    return @($text -split "`r?`n" | Where-Object { $_ })
+}
 
 # The watchdog's last lines, oldest first.
 function Get-WatchdogLines {
-    $log = Join-Path $Logs 'auto-clicker-watchdog.log'
-    if (-not (Test-Path -LiteralPath $log)) { return @() }
-    return @(Get-Content -LiteralPath $log -Tail 50)
+    if (-not (Test-Path -LiteralPath $WatchdogLog)) { return @() }
+    return @(Get-Content -LiteralPath $WatchdogLog -Tail 50)
 }
 
-# The line saying the watchdog could not start its daemon, when that is the
-# latest it said of a daemon; $null otherwise.
-function Get-WatchdogBoxLine {
-    $lines = Get-WatchdogLines
-    $box = Find-LastLine $lines 'could not be (started|made)'
-    $later = [Math]::Max((Find-LastLine $lines 'ended with'), (Find-LastLine $lines 'maybe not delivered'))
-    if ($box -gt $later) { return $lines[$box] }
-    return $null
-}
-
-# Why a watchdog whose daemon has ended is still running, from its log.
-function Get-WatchdogReason {
-    $box = Get-WatchdogBoxLine
-    if ($box) {
-        return "the watchdog could not start the program and shows why in a message box ($box); close it"
-    }
-    $lines = Get-WatchdogLines
-    if ((Find-LastLine $lines 'maybe not delivered') -gt (Find-LastLine $lines 'delivered$|still owed')) {
-        return 'a key release is still waiting; close the window running as administrator'
-    }
-    return "the watchdog has not ended; see $(Join-Path $Logs 'auto-clicker-watchdog.log')"
-}
-
-function Find-LastLine($Lines, [string]$Pattern) {
+function Find-LastLine([object[]]$Lines, [string]$Pattern) {
+    if ($null -eq $Lines) { return -1 }
     for ($i = $Lines.Count - 1; $i -ge 0; $i--) {
         if ($Lines[$i] -match $Pattern) { return $i }
     }
     return -1
 }
 
+# Of $Lines, the one saying the watchdog could not start its daemon, when
+# that is the latest it said of a daemon; $null otherwise.
+function Get-BoxLine([object[]]$Lines) {
+    $box = Find-LastLine $Lines 'could not be (started|made)'
+    $later = [Math]::Max((Find-LastLine $Lines 'the daemon \(process'), (Find-LastLine $Lines 'maybe not delivered'))
+    if ($box -gt $later) { return $Lines[$box] }
+    return $null
+}
+
+# Why a watchdog whose daemon has ended is still running, from its log.
+function Get-WatchdogReason {
+    $lines = @(Get-WatchdogLines)
+    $box = Get-BoxLine $lines
+    if ($box) {
+        return "the watchdog could not start the program and shows why in a message box ($box); close it"
+    }
+    if ((Find-LastLine $lines 'maybe not delivered') -gt (Find-LastLine $lines 'delivered$|still owed')) {
+        return 'a key release is still waiting; close the window running as administrator'
+    }
+    return "the watchdog has not ended; see $WatchdogLog"
+}
+
+# --- Stopping the installed program ---------------------------------------
+
 # Asks the installed program to quit and waits for all of it to end.
 # Returns whether anything of it was running.
 function Stop-Installed {
-    $running = @(Get-Installed)
-    if ($running.Count -eq 0) { return $false }
-    $until = (Get-Date).AddSeconds($WaitSeconds)
-    Get-Installed $Daemon | ForEach-Object { Request-Close $_ }
-    if (@(Wait-Exit (Get-Installed $Daemon) $until).Count -gt 0) {
+    if (@(Get-Installed).Count -eq 0) { return $false }
+    $deadline = New-Deadline $WaitSeconds
+    $daemons = @(Get-Installed $Daemon)
+    foreach ($each in $daemons) { Request-Close $each $deadline }
+    if (@(Wait-Exit $daemons $deadline).Count -gt 0) {
         throw [StepFailed]::new("Auto Clicker was asked to quit and has not within $WaitSeconds s (is its tray menu open?); it may still quit")
     }
-    Get-Installed $Settings | ForEach-Object { Request-Close $_ }
-    [void](Wait-Exit (Get-Installed $Settings) $until)
-    if (@(Wait-Exit (Get-Installed $Watchdog) $until).Count -gt 0) {
+    $script:ClosedDaemon = $script:ClosedDaemon -or $daemons.Count -gt 0
+    $windows = @(Get-Installed $Settings)
+    foreach ($each in $windows) { Request-Close $each $deadline }
+    [void](Wait-Exit $windows $deadline)
+    if (@(Wait-Exit (Get-Installed $Watchdog) $deadline).Count -gt 0) {
         throw [StepFailed]::new((Get-WatchdogReason))
     }
     if (@(Get-Installed).Count -gt 0) {
@@ -203,51 +292,45 @@ function Stop-Installed {
 
 # --- Starting and checking ------------------------------------------------
 
-# The daemon's log's length, read from an open handle: the folder's entry
-# can lag behind a file another process writes.
-function Get-LogLength {
-    $log = Join-Path $Logs 'auto-clicker.log'
-    if (-not (Test-Path -LiteralPath $log)) { return 0 }
-    $stream = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite, Delete')
-    try { return $stream.Length } finally { $stream.Dispose() }
-}
-
 # Whether the daemon's log has said "running" since it held $Before bytes.
 function Test-SaidRunning([long]$Before) {
-    $log = Join-Path $Logs 'auto-clicker.log'
-    if (-not (Test-Path -LiteralPath $log)) { return $false }
-    $stream = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite, Delete')
-    try {
-        # A smaller file is a new one: the old one was rotated.
-        if ($stream.Length -ge $Before) { [void]$stream.Seek($Before, 'Begin') }
-        $text = (New-Object IO.StreamReader($stream)).ReadToEnd()
-    } finally {
-        $stream.Dispose()
+    $lines = @(Get-LogLinesSince $DaemonLog $Before)
+    return (Find-LastLine $lines 'auto-clicker [^ :]+: running') -ge 0
+}
+
+# The new daemon is the only one: another copy that started meanwhile
+# could have written the "running" line.
+function Assert-StartAlone {
+    foreach ($other in Get-OtherCopies) {
+        throw [StepFailed]::new("$(Get-Description $other), started during the install, so whether the new one runs cannot be told")
     }
-    return $text -match 'auto-clicker [^ :]+: running'
 }
 
 # Starts the installed watchdog and waits until its daemon says it runs.
 function Start-Installed {
-    $before = Get-LogLength
+    $before = Get-LogLength $DaemonLog
+    $script:WatchdogFrom = Get-LogLength $WatchdogLog
+    $script:SawDaemon = $false
     $exe = Join-Path $Live "$Watchdog.exe"
     $launched = Start-Process -FilePath $exe -WorkingDirectory $env:USERPROFILE -PassThru
     # Held from now on, so its exit code can be read once it has ended.
     [void]$launched.Handle
     $script:Started = $launched
-    $script:SawDaemon = $false
-    $until = (Get-Date).AddSeconds($WaitSeconds)
-    while ((Get-Date) -lt $until) {
+    $deadline = New-Deadline $WaitSeconds
+    while ((Get-Left $deadline) -gt 0) {
         if ($launched.HasExited) {
             throw [StepFailed]::new("the watchdog ended at once with $($launched.ExitCode); see $Logs")
         }
         # Not $daemon: names are case-blind, and $Daemon is the program's.
         $runs = @(Get-Installed $Daemon).Count -gt 0
         $script:SawDaemon = $script:SawDaemon -or $runs
-        if ($runs -and (Test-SaidRunning $before)) { return }
+        if ($runs -and (Test-SaidRunning $before)) {
+            Assert-StartAlone
+            return
+        }
         Start-Sleep -Milliseconds 100
     }
-    $box = Get-WatchdogBoxLine
+    $box = Get-BoxLine @(Get-LogLinesSince $WatchdogLog $script:WatchdogFrom)
     if (-not $script:SawDaemon -and $box) {
         throw [StepFailed]::new("the new watchdog could not start the program ($box)")
     }
@@ -260,27 +343,36 @@ function Start-Installed {
 # which WM_CLOSE from taskkill does not close, or one Windows shows inside
 # the start for a program it cannot run ("Unsupported 16-Bit Application";
 # both measured in the VM). So the one this script started is ended
-# outright, in this session only.
+# outright, in this session only, and only on that evidence.
 function Stop-FailedStart {
+    $script:SawDaemon = $script:SawDaemon -or @(Get-Installed $Daemon).Count -gt 0
     try {
         [void](Stop-Installed)
     } catch [StepFailed] {
         if (-not (Test-StartedHadNoDaemon)) { throw }
-        & taskkill.exe /F /PID $script:Started.Id /FI "SESSION eq $Session" | Out-Null
-        if (@(Wait-Exit (Get-Installed) (Get-Date).AddSeconds($WaitSeconds)).Count -gt 0) { throw }
+        $deadline = New-Deadline $WaitSeconds
+        Request-Close $script:Started $deadline -Force
+        if (@(Wait-Exit (Get-Installed) $deadline).Count -gt 0) { throw }
     }
 }
 
-# Whether the watchdog this script started still runs and no daemon from
-# the install folder was seen since it started.
+# Whether the watchdog this script started still runs and never had a
+# daemon: none from the install folder was seen since it started, none
+# runs, and its log does not say a daemon of its ended, which it says
+# before it stays to deliver a release.
 function Test-StartedHadNoDaemon {
     if ($null -eq $script:Started -or $script:Started.HasExited) { return $false }
-    return -not $script:SawDaemon -and @(Get-Installed $Daemon).Count -eq 0
+    if ($script:SawDaemon -or @(Get-Installed $Daemon).Count -gt 0) { return $false }
+    $lines = @(Get-LogLinesSince $WatchdogLog $script:WatchdogFrom)
+    return (Find-LastLine $lines 'the daemon \(process') -lt 0
 }
 
 # --- Files ----------------------------------------------------------------
 
 function Assert-Built {
+    if (@(@($Live, $New, $Old) | Where-Object { Test-SameFolder $From $_ }).Count -gt 0) {
+        Stop-Script 1 "the build folder $From is one this script replaces; build in your checkout. Nothing was changed."
+    }
     foreach ($name in $Programs) {
         if (-not (Test-Path -LiteralPath (Join-Path $From "$name.exe") -PathType Leaf)) {
             Stop-Script 1 "$name.exe is not in $From; build first with: cargo build --locked --release. Nothing was changed."
@@ -319,21 +411,40 @@ function Resolve-Leftovers {
     }
 }
 
-function Get-RunValue {
-    $item = Get-ItemProperty -LiteralPath $RunKey -Name $RunName -ErrorAction SilentlyContinue
-    if ($item) { return $item.$RunName }
-    return $null
+# --- The Run value --------------------------------------------------------
+
+# The Run value as stored: its kind and its text unexpanded; $null when
+# there is none. A key that cannot be read is an error, not "none".
+function Get-RunEntry {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($RunKey, $false)
+    if ($null -eq $key) { return $null }
+    try {
+        if ($key.GetValueNames() -notcontains $RunName) { return $null }
+        return [pscustomobject]@{
+            Kind = $key.GetValueKind($RunName)
+            Data = $key.GetValue($RunName, $null, 'DoNotExpandEnvironmentNames')
+        }
+    } finally {
+        $key.Dispose()
+    }
 }
 
-# Writes the Run value, or removes it for $null (an untyped parameter: a
-# [string] one would turn $null into '').
-function Set-RunValue($Value) {
-    if ($null -eq $Value) {
-        Remove-ItemProperty -LiteralPath $RunKey -Name $RunName -ErrorAction SilentlyContinue
-        return
+# Writes the Run value as $Entry holds it, or removes it for $null.
+function Set-RunEntry($Entry) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($RunKey)
+    try {
+        if ($null -ne $Entry) {
+            $key.SetValue($RunName, $Entry.Data, $Entry.Kind)
+        } elseif ($key.GetValueNames() -contains $RunName) {
+            $key.DeleteValue($RunName)
+        }
+    } finally {
+        $key.Dispose()
     }
-    if (-not (Test-Path -LiteralPath $RunKey)) { New-Item -Path $RunKey -Force | Out-Null }
-    New-ItemProperty -LiteralPath $RunKey -Name $RunName -PropertyType String -Value $Value -Force | Out-Null
+}
+
+function Test-Ours($Entry) {
+    return $null -ne $Entry -and $Entry.Kind -eq $Ours.Kind -and $Entry.Data -eq $Ours.Data
 }
 
 # --- Install and upgrade --------------------------------------------------
@@ -342,18 +453,17 @@ function Install-New {
     Copy-ToNew
     if ($script:HadInstall) { Rename-Item -LiteralPath $Live -NewName (Split-Path -Leaf $Old) }
     Rename-Item -LiteralPath $New -NewName (Split-Path -Leaf $Live)
-    if ($script:PreviousRun -and $script:PreviousRun -ne $RunValue) {
-        Say "the Run value $RunName was $($script:PreviousRun); it now starts this install"
+    $previous = $script:PreviousRun
+    if ($null -ne $previous -and -not (Test-Ours $previous)) {
+        Say "the Run value $RunName was $($previous.Data); it now starts this install"
     }
-    Set-RunValue $RunValue
+    Set-RunEntry $Ours
+    $script:RunChanged = $true
     Start-Installed
 }
 
-# Puts back what Install-New changed, and starts the old program again if
-# it ran. Throws when that fails too.
-function Restore-Old {
-    Stop-FailedStart
-    Set-RunValue $script:PreviousRun
+# Puts back the old folder, or removes a fresh install's.
+function Restore-Folders {
     if ($script:HadInstall -and (Test-Path -LiteralPath $Old)) {
         if (Test-Path -LiteralPath $Live) { Remove-Item -LiteralPath $Live -Recurse -Force }
         Rename-Item -LiteralPath $Old -NewName (Split-Path -Leaf $Live)
@@ -361,7 +471,58 @@ function Restore-Old {
         Remove-Item -LiteralPath $Live -Recurse -Force
     }
     if (Test-Path -LiteralPath $New) { Remove-Item -LiteralPath $New -Recurse -Force }
-    if ($script:WasRunning) { Start-Installed }
+}
+
+function Restore-RunEntry {
+    if ($script:RunChanged) { Set-RunEntry $script:PreviousRun }
+}
+
+# Runs one step of putting things back; adds what failed to $Failed.
+function Invoke-Undo($Failed, [string]$What, [scriptblock]$Step) {
+    try {
+        & $Step
+    } catch {
+        $Failed.Add("$What failed ($($_.Exception.Message))")
+    }
+}
+
+# Puts back what Install-New changed, each step whatever the others did,
+# and starts the old program again if it ran. The folders are touched only
+# once nothing from them runs, and the old program started only once all
+# is back. Adds each step that failed to $Failed.
+function Restore-Old($Failed) {
+    Invoke-Undo $Failed 'ending the failed start' { Stop-FailedStart }
+    if ($Failed.Count -eq 0) {
+        Invoke-Undo $Failed 'putting the old folder back' { Restore-Folders }
+    }
+    Invoke-Undo $Failed 'putting the Run value back' { Restore-RunEntry }
+    if ($Failed.Count -eq 0 -and $script:WasRunning) {
+        Invoke-Undo $Failed 'starting the old program again' { Start-Installed }
+    }
+}
+
+# What to do when putting things back failed, from what is where now.
+function Get-RecoveryHint {
+    if (-not $script:HadInstall) {
+        return 'Once nothing of auto-clicker runs, run this again with -Uninstall to remove what is left.'
+    }
+    if (-not (Test-Path -LiteralPath $Old)) {
+        return "The old version is in $Live: run auto-clicker.exe in it."
+    }
+    if (Test-Path -LiteralPath $Live) {
+        return "The old version is in $Old and the failed one in $Live: once nothing of auto-clicker runs, delete $Live, rename $Old to auto-clicker and run auto-clicker.exe in it."
+    }
+    return "The old version is in $Old: rename it to auto-clicker and run auto-clicker.exe in it."
+}
+
+function Undo-Install([string]$Why) {
+    $failed = New-Object 'Collections.Generic.List[string]'
+    Restore-Old $failed
+    if ($failed.Count -gt 0) {
+        Stop-Script 2 "the install failed ($Why), and putting it back did not finish: $($failed -join '; '). $(Get-RecoveryHint)"
+    }
+    $state = if ($script:WasRunning) { 'the old version is back and runs' } elseif ($script:HadInstall) { 'the old version is back' } else { 'nothing is left of it' }
+    Stop-Script 1 "the install failed ($Why); $state."
 }
 
 function Remove-OldInstall {
@@ -369,7 +530,7 @@ function Remove-OldInstall {
     try {
         Remove-Item -LiteralPath $Old -Recurse -Force
     } catch {
-        Say "warning: the new version runs, but $Old could not be deleted ($($_.Exception.Message)); delete it by hand"
+        Say "warning: the new version runs, but $Old could not be deleted ($($_.Exception.Message)); delete it by hand before the next upgrade"
     }
 }
 
@@ -378,21 +539,22 @@ function Stop-ForUpgrade {
         $script:WasRunning = Stop-Installed
     } catch [StepFailed] {
         $why = $_.Exception.Message
-        if (@(Get-Installed $Daemon).Count -eq 0 -and $script:HadInstall) {
+        if ($script:ClosedDaemon -and @(Get-Installed $Daemon).Count -eq 0) {
             Restart-AfterRefusal $why
         }
         Stop-Script 1 "$why. Nothing was changed; run this again once that is done."
     }
 }
 
-# The daemon quit but its watchdog stays: start the installed program again.
+# The daemon this run asked to quit has, but its watchdog stays: start the
+# installed program again.
 function Restart-AfterRefusal([string]$Why) {
     try {
         Start-Installed
-        Stop-Script 1 "$Why. Nothing was changed and the installed program runs again; run this again once that is done."
-    } catch [StepFailed] {
+    } catch {
         Stop-Script 1 "$Why. Nothing was changed, but the installed program did not start again: $($_.Exception.Message)."
     }
+    Stop-Script 1 "$Why. Nothing was changed and the installed program runs again; run this again once that is done."
 }
 
 function Invoke-Install {
@@ -400,7 +562,7 @@ function Invoke-Install {
     Assert-NoOtherCopy
     Resolve-Leftovers
     $script:HadInstall = Test-Path -LiteralPath $Live
-    $script:PreviousRun = Get-RunValue
+    $script:PreviousRun = Get-RunEntry
     Stop-ForUpgrade
     try {
         Install-New
@@ -409,17 +571,6 @@ function Invoke-Install {
     }
     Remove-OldInstall
     Say "installed in $Live; it starts at login and runs now"
-}
-
-function Undo-Install([string]$Why) {
-    try {
-        Restore-Old
-    } catch {
-        $where = if ($script:HadInstall) { "The old version is in $Old (or $Live): rename that folder to auto-clicker and run auto-clicker.exe in it." } else { "Delete $Live and $New if they are there." }
-        Stop-Script 2 "the install failed ($Why), and putting it back failed too ($($_.Exception.Message)). $where"
-    }
-    $state = if ($script:WasRunning) { 'the old version is back and runs' } elseif ($script:HadInstall) { 'the old version is back' } else { 'nothing is left of it' }
-    Stop-Script 1 "the install failed ($Why); $state."
 }
 
 # --- Uninstall ------------------------------------------------------------
@@ -439,13 +590,17 @@ function Invoke-Uninstall {
 }
 
 function Remove-RunValue {
-    $value = Get-RunValue
-    if ($null -eq $value) { return }
-    if ($value -ne $RunValue) {
-        Say "left the Run value $RunName alone: it starts $value, not this install"
-        return
+    try {
+        $entry = Get-RunEntry
+        if ($null -eq $entry) { return }
+        if (-not (Test-Ours $entry)) {
+            Say "left the Run value $RunName alone: it starts $($entry.Data), not this install"
+            return
+        }
+        Set-RunEntry $null
+    } catch {
+        Stop-Script 1 "the program is stopped, but its Run value could not be removed ($($_.Exception.Message)); nothing was removed"
     }
-    Set-RunValue $null
 }
 
 function Remove-Folder([string]$Folder) {
@@ -456,6 +611,7 @@ function Remove-Folder([string]$Folder) {
     }
 }
 
-Assert-NotElevated
+Assert-Runnable
+Lock-Install
 if ($Uninstall) { Invoke-Uninstall } else { Invoke-Install }
 exit 0

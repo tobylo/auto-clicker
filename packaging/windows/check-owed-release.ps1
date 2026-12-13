@@ -32,6 +32,14 @@ $ErrorActionPreference = 'Stop'
 
 $Install = Join-Path $PSScriptRoot 'install.ps1'
 $Work = Join-Path $env:TEMP 'auto-clicker-owed'
+$Kept = Join-Path $Work 'config.toml'
+$Live = Join-Path $env:LOCALAPPDATA 'Programs\auto-clicker'
+$System = Join-Path $env:SystemRoot 'System32'
+$SchTasks = Join-Path $System 'schtasks.exe'
+$PowerShell = Join-Path $System 'WindowsPowerShell\v1.0\powershell.exe'
+$Session = (Get-Process -Id $PID).SessionId
+$script:Steps = 0
+$script:Elevated = $null
 $Config = Join-Path $env:APPDATA 'auto-clicker\config.toml'
 $Hold = "version = 1`ntray_start_delay = 0`n`n[clicker]`nmode = `"hold_key`"`nkey = `"f13`"`n"
 $script:Failed = 0
@@ -158,33 +166,63 @@ function Invoke-Step {
 
 # --- The elevated half ----------------------------------------------------
 
-# Runs a step unelevated, in this desktop, and gives what it wrote.
+# Runs a step unelevated, in this desktop, and gives what it wrote. A step
+# with no result within 90 s ends the check: what it does later is unknown.
 function Invoke-Unelevated([string]$Name) {
-    $result = Join-Path $Work "$Name.out"
-    Remove-Item -LiteralPath $result -ErrorAction SilentlyContinue
-    $task = "auto-clicker-owed-$Name"
-    $command = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Step $Name -Out `"$result`""
-    & schtasks.exe /create /tn $task /tr $command /sc once /st 23:59 /rl limited /it /f | Out-Null
-    & schtasks.exe /run /tn $task | Out-Null
-    $until = (Get-Date).AddSeconds(90)
-    while (-not (Test-Path -LiteralPath $result) -and (Get-Date) -lt $until) { Wait-Pumping 200 }
-    & schtasks.exe /delete /tn $task /f | Out-Null
-    if (-not (Test-Path -LiteralPath $result)) { return "no result from $Name" }
+    $script:Steps++
+    $result = Join-Path $Work "$Name-$($script:Steps).out"
+    $task = "auto-clicker-owed-$PID-$($script:Steps)"
+    $command = "$PowerShell -NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Step $Name -Out `"$result`""
+    & $SchTasks /create /tn $task /tr $command /sc once /st 23:59 /rl limited /it | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "could not create the task for $Name" }
+    try {
+        & $SchTasks /run /tn $task | Out-Null
+        $until = (Get-Date).AddSeconds(90)
+        while (-not (Test-Path -LiteralPath $result) -and (Get-Date) -lt $until) { Wait-Pumping 200 }
+    } finally {
+        & $SchTasks /delete /tn $task /f | Out-Null
+    }
+    if (-not (Test-Path -LiteralPath $result)) { throw "no result from $Name within 90 s" }
     $text = Get-Content -LiteralPath $result -Raw
     Write-Host $text
     return $text
 }
 
+function Test-Exit([string]$Text, [int]$Code) {
+    return $Text -match "(?m)^exit=$Code\r?$"
+}
+
+# This session's processes of $Name run from the install.
+function Get-Installed([string]$Name) {
+    $all = Get-Process -Name $Name -ErrorAction SilentlyContinue
+    return @($all | Where-Object { $_.SessionId -eq $Session -and $_.Path -and (Split-Path -Parent $_.Path) -eq $Live })
+}
+
+# A config.toml an interrupted check kept is the user's: put it back by
+# hand rather than lose it under another.
 function Set-HoldConfig {
+    if (Test-Path -LiteralPath $Kept) {
+        Write-Host "$Kept is left from an interrupted check: move it back to $Config first"
+        exit 100
+    }
     New-Item -ItemType Directory -Force -Path (Split-Path $Config) | Out-Null
-    if (Test-Path -LiteralPath $Config) { Copy-Item -LiteralPath $Config -Destination (Join-Path $Work 'config.toml') }
+    if (Test-Path -LiteralPath $Config) { Copy-Item -LiteralPath $Config -Destination $Kept }
     [IO.File]::WriteAllText($Config, $Hold)
 }
 
 function Restore-Config {
     Remove-Item -LiteralPath $Config
-    $kept = Join-Path $Work 'config.toml'
-    if (Test-Path -LiteralPath $kept) { Move-Item -LiteralPath $kept -Destination $Config }
+    if (Test-Path -LiteralPath $Kept) { Move-Item -LiteralPath $Kept -Destination $Config }
+}
+
+# Closes the elevated window if it is open, and uninstalls, so nothing is
+# held or left installed whatever failed.
+function Remove-Leftovers {
+    if ($script:Elevated) { $script:Elevated.Close() }
+    if (@(Get-Installed 'auto-clicker-watchdog').Count -gt 0 -or (Test-Path -LiteralPath $Live)) {
+        Wait-Pumping 3000
+        try { [void](Invoke-Unelevated 'uninstall') } catch { Write-Host "cleanup: $_" }
+    }
 }
 
 function Invoke-Check {
@@ -192,18 +230,23 @@ function Invoke-Check {
     Set-HoldConfig
     try {
         $held = Invoke-Unelevated 'hold'
-        Check ($held -match 'exit=0' -and $held -match 'held=True') 'installed, and the hotkey started holding F13'
-        $elevated = Show-InFront 'elevated'
-        Check ([OwedInput]::GetForegroundWindow() -eq $elevated.Handle) 'an elevated window is in front'
+        Check ((Test-Exit $held 0) -and $held -match 'held=True') 'installed, and the hotkey started holding F13'
+        $script:Elevated = Show-InFront 'elevated'
+        Check ([OwedInput]::GetForegroundWindow() -eq $script:Elevated.Handle) 'an elevated window is in front'
         $owed = Invoke-Unelevated 'upgrade'
-        Check ($owed -match 'exit=1') 'the upgrade exits 1'
+        Check (Test-Exit $owed 1) 'the upgrade exits 1'
         Check ($owed -match 'a key release is still waiting; close the window running as administrator') 'and names the release still owed'
-        Check ($owed -match 'the installed program runs again') 'and starts the installed program again'
-        $elevated.Close()
-        Wait-Pumping 3000
-        Check ((Invoke-Unelevated 'upgrade') -match 'exit=0') 'once the elevated window closed, the upgrade exits 0'
-        Check ((Invoke-Unelevated 'uninstall') -match 'exit=0') 'uninstall exits 0'
+        Check ($owed -match 'the installed program runs again') 'and says the installed program runs again'
+        Check (@(Get-Installed 'auto-clicker').Count -eq 1 -and @(Get-Installed 'auto-clicker-watchdog').Count -eq 2) 'a daemon runs again, beside the watchdog that owes the release'
+        $script:Elevated.Close()
+        $script:Elevated = $null
+        $until = (Get-Date).AddSeconds(10)
+        while (@(Get-Installed 'auto-clicker-watchdog').Count -gt 1 -and (Get-Date) -lt $until) { Wait-Pumping 100 }
+        Check (@(Get-Installed 'auto-clicker-watchdog').Count -eq 1 -and -not [OwedInput]::F13Down()) 'once the elevated window closed, F13 is let go and that watchdog ends within 10 s'
+        Check (Test-Exit (Invoke-Unelevated 'upgrade') 0) 'then the upgrade exits 0'
+        Check (Test-Exit (Invoke-Unelevated 'uninstall') 0) 'uninstall exits 0'
     } finally {
+        Remove-Leftovers
         Restore-Config
     }
     Write-Host "$script:Failed checks failed"
