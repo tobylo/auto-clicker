@@ -31,7 +31,9 @@ $ErrorActionPreference = 'Stop'
 
 $Repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $From) { $From = Join-Path $Repository 'target\release' }
-$From = [IO.Path]::GetFullPath($From)
+# Against PowerShell's location, which a caller's Set-Location moves and the
+# process's directory does not.
+$From = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($From)
 # Without a trailing separator, as Split-Path gives a process's folder; a
 # drive's root keeps its own.
 if ($From.Length -gt 3) { $From = $From.TrimEnd('\') }
@@ -283,8 +285,8 @@ function Test-Uninstall {
     Check (@($left).Count -eq 0) 'nothing of the program runs in the session'
 }
 
-if (Test-Path -LiteralPath $Live) {
-    Write-Host "$Live exists already: uninstall first"
+if ((Test-Path -LiteralPath $Live) -or (Test-Leftovers)) {
+    Write-Host "$Live, or a .new or .old beside it, exists already: uninstall first"
     exit 100
 }
 # The checks set and remove the Run value; one there already is not theirs.
@@ -292,14 +294,20 @@ if ($null -ne (Get-RunValue)) {
     Write-Host "the Run value auto-clicker exists already: remove it first"
     exit 100
 }
-Test-Fresh
-Test-Upgrade
-Test-BadDaemon
-Test-HeldFile
-Test-StaleOld
-Test-Refusals
-Test-OtherCopy
-Test-LeftAsOld
-Test-Uninstall
+try {
+    Test-Fresh
+    Test-Upgrade
+    Test-BadDaemon
+    Test-HeldFile
+    Test-StaleOld
+    Test-Refusals
+    Test-OtherCopy
+    Test-LeftAsOld
+    Test-Uninstall
+} finally {
+    # A check that threw leaves its install: remove it, so the next run
+    # can start.
+    if ((Test-Path -LiteralPath $Live) -or (Test-Leftovers)) { [void](Invoke-Script @('-Uninstall')) }
+}
 Write-Host "$script:Failed checks failed"
 exit $script:Failed

@@ -47,7 +47,9 @@ $Settings = 'auto-clicker-settings'
 $Programs = @($Daemon, $Watchdog, $Settings)
 $Repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $From) { $From = Join-Path $Repository 'target\release' }
-$From = [IO.Path]::GetFullPath($From)
+# Against PowerShell's location, which a caller's Set-Location moves and the
+# process's directory does not.
+$From = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($From)
 $Licences = @(
     'LICENSE-MIT',
     'LICENSE-APACHE',
@@ -681,7 +683,7 @@ function Remove-Folder([string]$Folder) {
     try {
         Remove-Item -LiteralPath $Folder -Recurse -Force
     } catch {
-        Stop-Script 1 "the program is stopped and no longer starts at login, but $Folder could not be deleted ($($_.Exception.Message)); delete it by hand"
+        Stop-Script 1 "the program is stopped and no longer starts at login, but $Folder could not be deleted ($($_.Exception.Message)); once nothing holds it open, run this again with -Uninstall to remove what is left"
     }
 }
 

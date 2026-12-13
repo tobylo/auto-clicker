@@ -66,6 +66,7 @@ public static class OwedInput
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out RECT rect);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll")] static extern short GetAsyncKeyState(int vk);
 
     static uint Send(INPUT[] inputs) { return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))); }
@@ -100,6 +101,7 @@ public static class OwedInput
         return Send(new[] { Key(0x11, false), Key(0x10, false), Key(0x75, false), Key(0x75, true), Key(0x10, true), Key(0x11, true) });
     }
 
+    public static uint FrontProcess() { uint id; GetWindowThreadProcessId(GetForegroundWindow(), out id); return id; }
     public static bool F13Down() { return (GetAsyncKeyState(0x7C) & 0x8000) != 0; }
 }
 '@
@@ -211,7 +213,7 @@ function Get-Installed([string]$Name) {
 # put back by hand rather than lost under another.
 function Assert-Clean {
     $run = Get-ItemProperty -LiteralPath $RunKey -Name 'auto-clicker' -ErrorAction SilentlyContinue
-    $refusal = if (Test-Path -LiteralPath $Live) { "$Live exists already: uninstall first" }
+    $refusal = if (@(Test-Path -LiteralPath $Live, "$Live.new", "$Live.old") -contains $true) { "$Live, or a .new or .old beside it, exists already: uninstall first" }
     elseif ($null -ne $run) { 'the Run value auto-clicker exists already: remove it first' }
     elseif (Test-Path -LiteralPath $Kept) { "$Kept is left from an interrupted check: move it back to $Config first" }
     if ($refusal) {
@@ -239,11 +241,20 @@ function Restore-Config {
 # held or left installed whatever failed.
 function Remove-Leftovers {
     if ($script:Elevated) { $script:Elevated.Close() }
-    if (@(Get-Installed 'auto-clicker-watchdog').Count -gt 0 -or (Test-Path -LiteralPath $Live)) {
+    if (Test-Installed) {
         Wait-Pumping 3000
-        try { [void](Invoke-Unelevated 'uninstall') } catch { Write-Host "cleanup: $_" }
-        Check (@(Get-Installed 'auto-clicker-watchdog').Count -eq 0 -and -not (Test-Path -LiteralPath $Live)) 'the cleanup uninstalled what a failed check left'
+        $done = $false
+        try { $done = Test-Exit (Invoke-Unelevated 'uninstall') 0 } catch { Write-Host "cleanup: $_" }
+        Check ($done -and -not (Test-Installed)) 'the cleanup uninstalled what a failed check left'
     }
+}
+
+# Whether anything of an install is left: a watchdog, a folder or a Run
+# value, which Assert-Clean made sure is the check's own.
+function Test-Installed {
+    if (@(Get-Installed 'auto-clicker-watchdog').Count -gt 0) { return $true }
+    if (@(Test-Path -LiteralPath $Live, "$Live.new", "$Live.old") -contains $true) { return $true }
+    return $null -ne (Get-ItemProperty -LiteralPath $RunKey -Name 'auto-clicker' -ErrorAction SilentlyContinue)
 }
 
 function Invoke-Check {
@@ -268,7 +279,7 @@ function Invoke-Check {
         $until = (Get-Date).AddSeconds(10)
         while (@(Get-Installed 'auto-clicker-watchdog').Count -gt 1 -and (Get-Date) -lt $until) { Wait-Pumping 100 }
         $watchdogs = @(Get-Installed 'auto-clicker-watchdog').Count
-        $front = [OwedInput]::GetForegroundWindow()
+        $front = Get-Process -Id ([OwedInput]::FrontProcess()) -ErrorAction SilentlyContinue | ForEach-Object { "$($_.ProcessName) `"$($_.MainWindowTitle)`"" }
         Check ($watchdogs -eq 1) "once the elevated window closed, the watchdog that owed the release ends within 10 s ($watchdogs left; window in front: $front)"
         Check (-not [OwedInput]::F13Down()) 'and F13 is up'
         Check (Test-Exit (Invoke-Unelevated 'upgrade') 0) 'then the upgrade exits 0'
