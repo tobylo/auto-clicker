@@ -74,6 +74,7 @@ $script:PreviousRun = $null
 $script:RunChanged = $false
 $script:MovedLive = $false
 $script:MovedNew = $false
+$script:MadeNew = $false
 # The daemons this run asked to quit.
 $script:Asked = @()
 # The watchdog this script last started.
@@ -411,6 +412,7 @@ function Get-Sources {
 
 function Copy-ToNew {
     New-Item -ItemType Directory -Path $New | Out-Null
+    $script:MadeNew = $true
     foreach ($source in Get-Sources) {
         $target = Join-Path $New (Split-Path -Leaf $source)
         Copy-Item -LiteralPath $source -Destination $target
@@ -496,13 +498,14 @@ function Install-New {
         $script:MovedLive = $true
     }
     Rename-Item -LiteralPath $New -NewName (Split-Path -Leaf $Live)
+    $script:MadeNew = $false
     $script:MovedNew = $true
     Set-OurRunEntry
     Start-Installed
 }
 
 # Removes the new folder and puts back the old one, as far as this run
-# moved them.
+# made and moved them.
 function Restore-Folders {
     if ($script:MovedNew) {
         Remove-Item -LiteralPath $Live -Recurse -Force
@@ -512,7 +515,10 @@ function Restore-Folders {
         Rename-Item -LiteralPath $Old -NewName (Split-Path -Leaf $Live)
         $script:MovedLive = $false
     }
-    if (Test-Path -LiteralPath $New) { Remove-Item -LiteralPath $New -Recurse -Force }
+    if ($script:MadeNew) {
+        Remove-Item -LiteralPath $New -Recurse -Force
+        $script:MadeNew = $false
+    }
 }
 
 # Ends the start this run made, if it made one. Without one, the old
@@ -569,15 +575,16 @@ function Get-PreviousRunText {
     return " (it was $($previous.Kind) $($previous.Data))"
 }
 
-# What to do when putting things back failed, from what is where now.
+# What to do when putting things back failed, from the moves still not
+# undone.
 function Get-RecoveryHint {
     if (-not $script:HadInstall) {
         return 'Once nothing of auto-clicker runs, run this again with -Uninstall to remove what is left.'
     }
-    if (-not (Test-Path -LiteralPath $Old)) {
+    if (-not $script:MovedLive) {
         return "The old version is in ${Live}: run auto-clicker.exe in it."
     }
-    if (Test-Path -LiteralPath $Live) {
+    if ($script:MovedNew) {
         return "The old version is in $Old and the failed one in ${Live}: once nothing of auto-clicker runs, delete $Live, rename $Old to auto-clicker and run auto-clicker.exe in it."
     }
     return "The old version is in ${Old}: rename it to auto-clicker and run auto-clicker.exe in it."
