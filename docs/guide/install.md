@@ -1,6 +1,6 @@
 # Install, update and remove
 
-These steps are for CachyOS (or Arch Linux) with Plasma. The computer builds the program itself from this repository; nothing else is downloaded except the Rust libraries it uses, from crates.io, at the exact versions in `Cargo.lock`. Each command is one line; paste it into a terminal (Konsole).
+These steps are for CachyOS (or Arch Linux) with Plasma; on Windows 11, see [Windows](windows.md). The computer builds the program itself from this repository; nothing else is downloaded except the Rust libraries it uses, from crates.io, at the exact versions in `Cargo.lock`. Each command is one line; paste it into a terminal (Konsole).
 
 ## Once per computer
 

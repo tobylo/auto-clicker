@@ -2,7 +2,7 @@
 
 # auto-clicker
 
-An auto clicker with macro record and playback for KDE Plasma on Wayland. It lives in the system tray, and its hotkeys work inside fullscreen games. It also runs on niri and Hyprland ([setup](docs/guide/install.md#on-niri-and-hyprland)). Written in Rust to stay light while idle.
+An auto clicker with macro record and playback for KDE Plasma on Wayland. It lives in the system tray, and its hotkeys work inside fullscreen games. It also runs on niri and Hyprland ([setup](docs/guide/install.md#on-niri-and-hyprland)), and on Windows 11 ([install](#install-on-windows)). Written in Rust to stay light while idle.
 
 - **Click** fast, hold a button, repeat a key or hold one, at the cursor or a fixed point.
 - **Record** what the mouse and keyboard do, and **play it back** with its timing, at any speed, as often as you like.
@@ -40,11 +40,24 @@ systemctl --user enable --now auto-clicker
 
 The icon appears in the tray.
 
+## Install on Windows
+
+On Windows 11, build it with Microsoft's C++ build tools, Rust and Git installed (the [Windows guide](docs/guide/windows.md) says how), then install it with the script, one line at a time in PowerShell, as your own user rather than as administrator:
+
+```text
+git clone https://github.com/tobylo/auto-clicker.git $HOME\auto-clicker
+cd $HOME\auto-clicker; cargo build --locked --release
+powershell -ExecutionPolicy Bypass -File $HOME\auto-clicker\packaging\windows\install.ps1
+```
+
+It installs to `%LOCALAPPDATA%\Programs\auto-clicker`, starts at every login, and the icon appears among the tray's hidden icons. The same script upgrades a running install and, with `-Uninstall`, removes it. The program is not signed: read [SmartScreen and Defender](docs/guide/windows.md#smartscreen-and-defender) and [what is different on Windows](docs/guide/windows.md#what-is-different-on-windows) first.
+
 ## Documentation
 
 The [user guide](docs/guide/README.md) covers everything else:
 
 - [Install, update and remove](docs/guide/install.md)
+- [Windows](docs/guide/windows.md): building, installing, updating and what is different there
 - [Using it](docs/guide/using.md): the tray, the hotkey, and when it stops by itself
 - [Recording](docs/guide/recording.md) and its file format
 - [Playing a recording](docs/guide/playback.md)
