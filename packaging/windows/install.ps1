@@ -72,6 +72,8 @@ $script:WasRunning = $false
 $script:HadInstall = $false
 $script:PreviousRun = $null
 $script:RunChanged = $false
+$script:MovedLive = $false
+$script:MovedNew = $false
 # The daemons this run asked to quit.
 $script:Asked = @()
 # The watchdog this script last started.
@@ -140,10 +142,13 @@ function Get-Left($Deadline) {
 
 # --- Processes ------------------------------------------------------------
 
-# The folder a process runs from, or $null when Windows does not say.
+# The folder a process runs from, or $null when Windows does not say. Path
+# asks Windows each time it is read, and a process that ended meanwhile
+# has none, so it is read once.
 function Get-Folder($Process) {
-    if (-not $Process.Path) { return $null }
-    return Split-Path -Parent $Process.Path
+    $path = $Process.Path
+    if (-not $path) { return $null }
+    return Split-Path -Parent $path
 }
 
 function Test-SameFolder([string]$A, [string]$B) {
@@ -332,6 +337,16 @@ function Assert-StartAlone {
     }
 }
 
+# Whether the daemon of $Launched runs from the install and has said so
+# since the log held $Before bytes, with $Launched still running: it is
+# checked again after the log, as one that died while the log was read
+# leaves a daemon that only says it lost its watchdog.
+function Test-Ready($Launched, [long]$Before) {
+    if (@(Get-Installed $Daemon).Count -eq 0) { return $false }
+    if (-not (Test-SaidRunning $Before)) { return $false }
+    return -not $Launched.HasExited
+}
+
 # Starts the installed watchdog and waits until its daemon says it runs.
 function Start-Installed {
     $before = Get-LogLength $DaemonLog
@@ -345,9 +360,7 @@ function Start-Installed {
         if ($launched.HasExited) {
             throw [StepFailed]::new("the watchdog ended at once with $($launched.ExitCode); see $Logs")
         }
-        # Not $daemon: names are case-blind, and $Daemon is the program's.
-        $runs = @(Get-Installed $Daemon).Count -gt 0
-        if ($runs -and (Test-SaidRunning $before)) {
+        if (Test-Ready $launched $before) {
             Assert-StartAlone
             return
         }
@@ -474,27 +487,55 @@ function Test-Ours($Entry) {
 
 # --- Install and upgrade --------------------------------------------------
 
+# Each move is recorded once it is made, so putting things back moves
+# only what this run moved, whatever appeared beside it meanwhile.
 function Install-New {
     Copy-ToNew
-    if ($script:HadInstall) { Rename-Item -LiteralPath $Live -NewName (Split-Path -Leaf $Old) }
+    if ($script:HadInstall) {
+        Rename-Item -LiteralPath $Live -NewName (Split-Path -Leaf $Old)
+        $script:MovedLive = $true
+    }
     Rename-Item -LiteralPath $New -NewName (Split-Path -Leaf $Live)
+    $script:MovedNew = $true
     Set-OurRunEntry
     Start-Installed
 }
 
-# Puts back the old folder, or removes a fresh install's.
+# Removes the new folder and puts back the old one, as far as this run
+# moved them.
 function Restore-Folders {
-    if ($script:HadInstall -and (Test-Path -LiteralPath $Old)) {
-        if (Test-Path -LiteralPath $Live) { Remove-Item -LiteralPath $Live -Recurse -Force }
-        Rename-Item -LiteralPath $Old -NewName (Split-Path -Leaf $Live)
-    } elseif (-not $script:HadInstall -and (Test-Path -LiteralPath $Live)) {
+    if ($script:MovedNew) {
         Remove-Item -LiteralPath $Live -Recurse -Force
+        $script:MovedNew = $false
+    }
+    if ($script:MovedLive) {
+        Rename-Item -LiteralPath $Old -NewName (Split-Path -Leaf $Live)
+        $script:MovedLive = $false
     }
     if (Test-Path -LiteralPath $New) { Remove-Item -LiteralPath $New -Recurse -Force }
 }
 
+# Ends the start this run made, if it made one. Without one, the old
+# program is whatever runs, and nothing of it is closed: a copy the user
+# started meanwhile makes this step fail instead.
+function Stop-OwnStart {
+    if ($null -ne $script:Started) {
+        Stop-FailedStart
+    } elseif (@(Get-Installed).Count -gt 0) {
+        throw [StepFailed]::new('a copy of the program started during the install still runs')
+    }
+}
+
+# Puts back the Run value this run changed, unless something else has
+# changed it since: that value is newer than the one kept.
 function Restore-RunEntry {
-    if ($script:RunChanged) { Set-RunEntry $script:PreviousRun }
+    if (-not $script:RunChanged) { return }
+    $now = Get-RunEntry
+    if (-not (Test-Ours $now)) {
+        Say "left the Run value $RunName as it is: it changed during the install"
+        return
+    }
+    Set-RunEntry $script:PreviousRun
 }
 
 # Runs one step of putting things back; adds what failed to $Failed.
@@ -511,7 +552,7 @@ function Invoke-Undo($Failed, [string]$What, [scriptblock]$Step) {
 # once nothing from them runs, and the old program started only once all
 # is back. Adds each step that failed to $Failed.
 function Restore-Old($Failed) {
-    Invoke-Undo $Failed 'ending the failed start' { Stop-FailedStart }
+    Invoke-Undo $Failed 'ending the failed start' { Stop-OwnStart }
     if ($Failed.Count -eq 0) {
         Invoke-Undo $Failed 'putting the old folder back' { Restore-Folders }
     }
@@ -553,7 +594,7 @@ function Undo-Install([string]$Why) {
 }
 
 function Remove-OldInstall {
-    if (-not (Test-Path -LiteralPath $Old)) { return }
+    if (-not $script:MovedLive) { return }
     try {
         Remove-Item -LiteralPath $Old -Recurse -Force
     } catch {
@@ -596,7 +637,7 @@ function Invoke-Install {
         Undo-Install $_.Exception.Message
     }
     Remove-OldInstall
-    Say "installed in $Live; it starts at login and runs now"
+    Say "installed in $Live; it runs now, and starts at login unless it is turned off under Settings, Apps, Startup"
 }
 
 # --- Uninstall ------------------------------------------------------------
@@ -639,5 +680,11 @@ function Remove-Folder([string]$Folder) {
 
 Assert-Runnable
 Lock-Install
-if ($Uninstall) { Invoke-Uninstall } else { Invoke-Install }
+try {
+    if ($Uninstall) { Invoke-Uninstall } else { Invoke-Install }
+} finally {
+    # Run with & from a PowerShell that stays open, the lock would
+    # otherwise outlive the script.
+    $script:Lock.Dispose()
+}
 exit 0

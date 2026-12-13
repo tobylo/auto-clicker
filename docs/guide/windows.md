@@ -64,7 +64,7 @@ The program writes its messages to `%LOCALAPPDATA%\auto-clicker\logs\auto-clicke
 1. Quit the program, remove it and its start at login:
    `powershell -ExecutionPolicy Bypass -File $HOME\auto-clicker\packaging\windows\install.ps1 -Uninstall`
 2. Optionally, delete the downloaded copy and the build:
-   `Remove-Item -Recurse -Force $HOME\auto-clicker`
+   `cd $HOME; Remove-Item -Recurse -Force $HOME\auto-clicker`
    and the build tools, under Settings, Apps, Installed apps, if nothing else of yours needs them.
 3. Optionally, delete your settings:
    `Remove-Item -Recurse -Force "$env:APPDATA\auto-clicker"`
