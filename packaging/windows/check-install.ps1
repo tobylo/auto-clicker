@@ -307,7 +307,13 @@ try {
 } finally {
     # A check that threw leaves its install: remove it, so the next run
     # can start.
-    if ((Test-Path -LiteralPath $Live) -or (Test-Leftovers)) { [void](Invoke-Script @('-Uninstall')) }
+    try {
+        if ((Test-Path -LiteralPath $Live) -or (Test-Leftovers)) { [void](Invoke-Script @('-Uninstall')) }
+    } finally {
+        # Uninstall leaves a Run value that starts something else, as
+        # Test-Uninstall's is meant to; remove it while it is still that.
+        if ((Get-RunValue) -eq $Foreign) { Remove-ItemProperty -LiteralPath $RunKey -Name 'auto-clicker' }
+    }
 }
 Write-Host "$script:Failed checks failed"
 exit $script:Failed
